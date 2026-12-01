@@ -77,17 +77,27 @@ testo **e** uso (token di input/output, motivo di stop), non solo la stringa.
 
 ## B. Provider principale e registro d'uso
 
-**Risoluzione.** `ai_chiavi.risolvi()` dice già da dove viene un valore. Si
-estende per dire se provider e chiave effettivi vengono dal globale
-(`usa_principale = True`). Per i provider locali (Ollama, LM Studio) non c'è
-chiave: conta l'origine del provider.
+**Risoluzione: "principale" = chi paga** (decisione dell'utente).
+`ai_chiavi.risolvi()` dice già da dove viene un valore. Si estende con
+`usa_principale`: vero quando la **chiave effettiva** viene dalla config di
+sistema (`default_*` o chiave legacy), qualunque sia l'origine di provider e
+modello. Per i provider locali (Ollama, LM Studio, openai_compatible) conta
+l'origine del `base_url`. La stessa regola decide la riga di registro e il
+blocco a interruttore spento.
 
 **Interruttore per struttura** `ia_principale_consentita` (default **acceso**,
 comportamento attuale invariato). È una politica del superadmin: si legge e si
 scrive solo dalla pagina superadmin della struttura, non dalla config che
-l'admin di struttura può modificare, e non entra in `CHIAVI_AI`. Spento: se la
-struttura non ha provider proprio, `check_ai_configured` risponde "IA non
-configurata per questa struttura" e l'import si ferma prima di caricare.
+l'admin di struttura può modificare, e non entra in `CHIAVI_AI`. Spento: se
+`usa_principale` è vero, `check_ai_configured` risponde "IA non configurata per
+questa struttura" e l'import si ferma prima di caricare. Vale anche per il
+monitor email: quella struttura non analizza più i verbali via IA.
+
+**Monitor email** (correzione, scelta del builder): oggi
+`check_emails_for_division` non chiama `check_ai_configured` e salta se manca
+`ai_cfg['api_key']`, cioè la sola chiave Anthropic — Gemini/OpenAI/locali non
+funzionano via email. Si sostituisce con `check_ai_configured`, che rispetta
+anche l'interruttore.
 
 **Tabella `uso_ia_principale`** (in `models.apply_schema_updates()`, poi
 `user_version` 291):
@@ -99,29 +109,38 @@ configurata per questa struttura" e l'import si ferma prima di caricare.
 | `divisione_id` | NULL per gli import da email |
 | `utente_id` | NULL per email/scheduler |
 | `import_id` | FK `import_history`, NULL se non applicabile |
-| `origine` | `import` / `email` / `test` |
+| `origine` | `import` / `email` ("Prova connessione" e "Aggiorna elenco" non chiamano modelli e non si registrano) |
 | `provider`, `modello` | |
 | `pagine` | PDF: pagine del documento; Excel/CSV: 1 |
 | `token_input`, `token_output` | somma delle chiamate dell'analisi; NULL se il provider non li dà |
 | `creato_il` | timestamp |
 
 Una riga **per analisi** (documento), non per chiamata: i token si sommano
-lungo l'analisi. Scrittura in try/except con log: il registro non blocca mai
-l'import.
+lungo l'analisi. Un'analisi usa due modelli (classificazione con
+`model_email`, analisi con `model_import`): `modello` è quello d'analisi, i
+token includono anche la classificazione (scelta del builder). Scrittura in
+try/except con log: il registro non blocca mai l'import.
 
 **Vista superadmin** `/admin/uso-ia` (`@superadmin_required`): filtri per
 struttura e mese; tabella con data, struttura, divisione, utente, origine,
 modello, pagine, token in forma compatta (`12k / 3k`); in testa i totali del
 periodo per struttura. Voce di menu accanto al registro attività.
+In modalità `single_struttura` non c'è superadmin: il registro si scrive
+comunque e la vista è aperta all'admin (scelta del builder). In multi-struttura
+l'admin di struttura non la vede.
 
 ## C. Catalogo modelli
 
 **Salvataggio**: per provider, elenco modelli + data dell'ultimo aggiornamento,
 nella config di sistema (chiavi globali, scritte da `save_config()` →
 aggiungerle a `LOCAL_CONFIG_KEYS`) — una tabella è eccessiva per pochi elenchi.
-Il catalogo è unico per provider: una struttura con chiave propria vede lo
-stesso elenco (gli ID modello non dipendono dalla chiave); il bottone di
-aggiornamento della struttura usa la sua chiave se ce l'ha.
+Scelte del builder:
+- catalogo salvato solo per i provider cloud (Anthropic, Gemini, OpenAI); i
+  locali (Ollama, LM Studio, openai_compatible) mantengono l'elenco dal vivo
+  dal proprio `base_url`, che cambia per struttura;
+- solo l'"Aggiorna elenco" del superadmin scrive il catalogo globale; quello di
+  una struttura con chiave propria mostra l'elenco fresco senza salvarlo, così
+  un admin di struttura non scrive mai la config di sistema.
 
 **Pagine di config** (sistema e struttura):
 - il menu del modello si riempie al caricamento dal catalogo salvato;
@@ -140,6 +159,13 @@ scegliere un "solo testo" mostra un avviso che i PDF scansionati non saranno
 letti. Modelli chiaramente non di chat (embedding, tts, immagini) si filtrano
 già nei fetcher: verificare che restino fuori.
 
+**PDF scansionati** (decisione dell'utente): il controllo oggi in
+`import_bp.py` (`is_anthropic_provider()`) si sostituisce con la mappa delle
+capacità del modello d'analisi: "legge PDF" passa, "non verificato" passa con
+avviso nel log e nell'anteprima, "solo testo" si blocca con messaggio chiaro
+("il modello X non legge PDF scansionati: sceglierne uno 'legge PDF'").
+Sblocca Gemini e OpenAI.
+
 ## Test
 
 - PDF **sintetico** in `tests/` con la struttura delle verifiche reali
@@ -148,7 +174,10 @@ già nei fetcher: verificare che restino fuori.
   test.
 - Unit: estrazione testo con risposte vuote/None/troncate per ogni provider
   (risposte HTTP finte), retry, parametri per modello, risoluzione
-  `usa_principale`, interruttore spento, riga di registro con pagine e token,
+  `usa_principale` (chiave globale con provider della struttura e viceversa,
+  `base_url` locale), interruttore spento anche per l'email, PDF scansionato
+  con modello "legge PDF" / "non verificato" / "solo testo", catalogo non
+  scritto dal refresh di una struttura, riga di registro con pagine e token,
   registro che fallisce senza bloccare l'import, vista superadmin negata ad
   admin/tecnico, catalogo che si salva e si rilegge.
 
