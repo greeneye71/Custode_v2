@@ -11,9 +11,6 @@
 # Web framework
 flask>=3.0,<4.0
 
-# AI integration (Claude API)
-anthropic>=0.40,<1.0
-
 # Excel read/write
 openpyxl>=3.1,<4.0
 
@@ -24,7 +21,7 @@ fpdf2>=2.8,<3.0
 pdfplumber>=0.11,<0.12
 pypdf>=4.0,<8.0
 
-# HTTP client (test connessione provider AI in strutture_bp/admin)
+# HTTP client (chiamate ai provider AI e test di connessione)
 httpx>=0.27,<1.0
 
 # Encryption for IMAP credentials

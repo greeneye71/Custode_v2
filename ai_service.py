@@ -18,6 +18,11 @@ import csv
 import io
 import os
 import logging
+import time
+from dataclasses import dataclass
+from typing import Optional
+
+import httpx
 
 from ai_chiavi import DEFAULT_AI, valore_globale
 from sicurezza_url import valida_url_ai_locale, leggi_allowlist
@@ -219,270 +224,329 @@ def get_ai_config(struttura_id=None, config=None):
     return _get_ai_config(config=config, struttura_id=struttura_id)
 
 
-def _call_anthropic(system_prompt, user_message, api_key, model, max_tokens=4096):
-    """Call Anthropic Claude API."""
-    import anthropic
-    client = anthropic.Anthropic(api_key=api_key)
-    message = client.messages.create(
-        model=model,
-        max_tokens=max_tokens,
-        system=system_prompt,
-        messages=[{"role": "user", "content": user_message}]
-    )
-    return message.content[0].text.strip()
+# ---------------------------------------------------------------------------
+# Chiamata unica ai provider
+# ---------------------------------------------------------------------------
+#
+# Tutti i provider passano da _chiama_ia(): una POST httpx con timeout
+# esplicito, retry su 429/5xx/timeout, estrazione del testo che non presume
+# la forma della risposta, troncamento riconosciuto invece di un JSON spezzato
+# che fallisce piu' avanti. Niente SDK: Anthropic, OpenAI e Gemini sono REST.
+
+_ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages'
+_ANTHROPIC_VERSION = '2023-06-01'
+
+_RITARDI_RETRY = (2, 6, 15)   # secondi fra un tentativo e il successivo
+_TIMEOUT_TESTO = 60
+_TIMEOUT_PDF = 120
 
 
-def _call_anthropic_with_pdf(system_prompt, user_text, pdf_path, api_key, model, max_tokens=4096):
-    """Call Anthropic Claude API with a PDF document."""
-    import anthropic
-    client = anthropic.Anthropic(api_key=api_key)
-    pdf_data = _pdf_to_base64(pdf_path)
-    message = client.messages.create(
-        model=model,
-        max_tokens=max_tokens,
-        extra_headers={"anthropic-beta": "pdfs-2024-09-25"},
-        system=system_prompt,
-        messages=[{
-            "role": "user",
-            "content": [
-                {
-                    "type": "document",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "application/pdf",
-                        "data": pdf_data,
-                    },
-                },
-                {"type": "text", "text": user_text},
-            ],
-        }],
-    )
-    return message.content[0].text.strip()
+@dataclass
+class RispostaIA:
+    testo: str
+    token_input: Optional[int]
+    token_output: Optional[int]
+    motivo_stop: Optional[str]
+    troncata: bool
 
 
-def _call_openai_compatible(system_prompt, user_message, base_url, model, max_tokens=4096,
-                            allowlist=None):
-    """Call an OpenAI-compatible API (Ollama, LM Studio, etc.).
+class RispostaTroncata(ValueError):
+    """Il modello ha esaurito max_tokens: il testo e' incompleto.
+
+    `risposta` porta comunque la RispostaIA, perche' i token sono stati spesi
+    e il chiamante deve poterli contare.
+    """
+
+    def __init__(self, messaggio, risposta):
+        super().__init__(messaggio)
+        self.risposta = risposta
+
+
+class UsoIA:
+    """Somma dell'uso di piu' chiamate. I token restano None finche' nessuna
+    risposta li riporta: "sconosciuto" non e' "zero"."""
+
+    def __init__(self):
+        self.token_input = None
+        self.token_output = None
+        self.chiamate = 0
+
+    def aggiungi(self, risposta):
+        self.chiamate += 1
+        if risposta.token_input is not None:
+            self.token_input = (self.token_input or 0) + risposta.token_input
+        if risposta.token_output is not None:
+            self.token_output = (self.token_output or 0) + risposta.token_output
+
+
+def _attendi(secondi):
+    time.sleep(secondi)
+
+
+def _parametri_openai(modello, max_tokens):
+    """I modelli di ragionamento OpenAI (o1/o3/o4..., gpt-5*) rifiutano
+    `max_tokens` e una `temperature` diversa da quella di default."""
+    nome = (modello or '').lower()
+    ragionamento = nome.startswith('gpt-5') or (
+        len(nome) > 1 and nome[0] == 'o' and nome[1].isdigit())
+    if ragionamento:
+        return {'max_completion_tokens': max_tokens}
+    return {'max_tokens': max_tokens, 'temperature': 0.1}
+
+
+def _thinking_gemini(modello):
+    """thinkingConfig da inviare, o None. Il budget 0 (niente ragionamento)
+    lo accettano solo i 2.5 Flash; il 2.5 Pro lo rifiuta, i 2.0 non hanno
+    ragionamento, i successivi usano un altro parametro."""
+    if 'gemini-2.5-flash' in (modello or '').lower():
+        return {'thinkingBudget': 0}
+    return None
+
+
+def _intero(valore):
+    return valore if isinstance(valore, int) else None
+
+
+def _intestazioni_json(**altre):
+    return {'Content-Type': 'application/json', **altre}
+
+
+# --- costruzione delle richieste: (url, headers, corpo) --------------------
+
+def _richiesta_anthropic(cfg_ia, sistema, testo_utente, modello, max_tokens, pdf_path):
+    if pdf_path:
+        contenuto = [
+            {'type': 'document',
+             'source': {'type': 'base64', 'media_type': 'application/pdf',
+                        'data': _pdf_to_base64(pdf_path)}},
+            {'type': 'text', 'text': testo_utente},
+        ]
+    else:
+        contenuto = testo_utente
+    corpo = {
+        'model': modello,
+        'max_tokens': max_tokens,
+        'system': sistema,
+        'messages': [{'role': 'user', 'content': contenuto}],
+    }
+    headers = _intestazioni_json(**{'x-api-key': cfg_ia.get('api_key') or '',
+                                    'anthropic-version': _ANTHROPIC_VERSION})
+    return _ANTHROPIC_API_URL, headers, corpo
+
+
+def _messaggi_openai(sistema, testo_utente, pdf_path):
+    if pdf_path:
+        utente = [
+            {'type': 'file',
+             'file': {'filename': os.path.basename(pdf_path),
+                      'file_data': f'data:application/pdf;base64,{_pdf_to_base64(pdf_path)}'}},
+            {'type': 'text', 'text': testo_utente},
+        ]
+    else:
+        utente = testo_utente
+    return [{'role': 'system', 'content': sistema},
+            {'role': 'user', 'content': utente}]
+
+
+def _richiesta_openai(cfg_ia, sistema, testo_utente, modello, max_tokens, pdf_path):
+    corpo = {'model': modello,
+             'messages': _messaggi_openai(sistema, testo_utente, pdf_path),
+             **_parametri_openai(modello, max_tokens)}
+    headers = _intestazioni_json(
+        Authorization=f"Bearer {cfg_ia.get('openai_api_key') or ''}")
+    return _OPENAI_API_URL, headers, corpo
+
+
+def _richiesta_gemini(cfg_ia, sistema, testo_utente, modello, max_tokens, pdf_path):
+    parti = [{'text': testo_utente}]
+    if pdf_path:
+        parti.insert(0, {'inline_data': {'mime_type': 'application/pdf',
+                                         'data': _pdf_to_base64(pdf_path)}})
+    generazione = {'maxOutputTokens': max_tokens, 'temperature': 0.1}
+    thinking = _thinking_gemini(modello)
+    if thinking is not None:
+        generazione['thinkingConfig'] = thinking
+    corpo = {
+        'system_instruction': {'parts': [{'text': sistema}]},
+        'contents': [{'parts': parti}],
+        'generationConfig': generazione,
+    }
+    # La chiave sta nell'intestazione, mai in ?key=: un URL finisce nei
+    # messaggi di errore di httpx e da li' nei log.
+    headers = _intestazioni_json(**{'x-goog-api-key': cfg_ia.get('gemini_api_key') or ''})
+    return _GEMINI_GENERATE_URL.format(model=modello), headers, corpo
+
+
+def _richiesta_locale(cfg_ia, sistema, testo_utente, modello, max_tokens, pdf_path):
+    """Ollama, LM Studio, altri endpoint OpenAI-compatibili.
 
     L'URL arriva dalla configurazione di una struttura, cioe' da un utente: va
     rivalidato qui e non solo al salvataggio, perche' fra i due momenti il nome
     puo' essere stato ripuntato altrove (vedi sicurezza_url).
     """
-    import httpx
-
-    # Normalize base URL
-    base_url = valida_url_ai_locale(base_url, allowlist)
+    if pdf_path:
+        raise ValueError(
+            "Il provider AI locale non supporta l'analisi diretta di PDF.")
+    base_url = valida_url_ai_locale(cfg_ia.get('local_base_url'),
+                                    cfg_ia.get('local_url_allowlist'))
     if not base_url.endswith('/v1'):
         base_url += '/v1'
-
-    url = f"{base_url}/chat/completions"
-
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_message},
-        ],
-        "max_tokens": max_tokens,
-        "temperature": 0.1,
+    corpo = {
+        'model': modello,
+        'messages': _messaggi_openai(sistema, testo_utente, None),
+        'max_tokens': max_tokens,
+        'temperature': 0.1,
     }
-
-    with httpx.Client(timeout=300.0) as client:
-        response = client.post(url, json=payload)
-        response.raise_for_status()
-        data = response.json()
-
-    return data["choices"][0]["message"]["content"].strip()
+    return f'{base_url}/chat/completions', _intestazioni_json(), corpo
 
 
-def _gemini_extract_text(data):
-    """Estrae il testo dalla risposta nativa Gemini. Solleva ValueError se assente."""
-    candidate = data.get("candidates", [{}])[0]
-    content = candidate.get("content")
-    if not content:
-        finish = candidate.get("finishReason", "UNKNOWN")
-        raise ValueError(f"Gemini non ha restituito contenuto (finishReason: {finish})")
-    text = next((p["text"] for p in content.get("parts", []) if "text" in p), None)
-    if not text:
-        finish = candidate.get("finishReason", "UNKNOWN")
-        raise ValueError(f"Gemini non ha restituito testo (finishReason: {finish})")
-    return text.strip()
+# --- estrazione delle risposte ---------------------------------------------
+
+def _estrai_anthropic(dati):
+    blocchi = dati.get('content') or []
+    testo = ''.join(b.get('text') or '' for b in blocchi
+                    if isinstance(b, dict) and b.get('type') == 'text')
+    uso = dati.get('usage') or {}
+    motivo = dati.get('stop_reason')
+    return RispostaIA(testo.strip(), _intero(uso.get('input_tokens')),
+                      _intero(uso.get('output_tokens')), motivo,
+                      motivo == 'max_tokens')
 
 
-_GEMINI_TRANSIENT_ERRORS = {429, 500, 502, 503, 504}
-_GEMINI_RETRY_DELAYS = [3, 10]  # secondi tra i tentativi
+def _estrai_openai(dati):
+    scelte = dati.get('choices') or [{}]
+    scelta = scelte[0] or {}
+    messaggio = scelta.get('message') or {}
+    contenuto = messaggio.get('content')
+    testo = contenuto if isinstance(contenuto, str) else ''
+    uso = dati.get('usage') or {}
+    motivo = scelta.get('finish_reason')
+    return RispostaIA(testo.strip(), _intero(uso.get('prompt_tokens')),
+                      _intero(uso.get('completion_tokens')), motivo,
+                      motivo == 'length')
 
 
-def _gemini_post(client, url, payload, api_key):
-    """POST verso Gemini con retry automatico su errori transitori (503, 429, ecc.)."""
-    import time
-    last_exc = None
-    for attempt, delay in enumerate([0] + _GEMINI_RETRY_DELAYS):
-        if delay:
-            time.sleep(delay)
+def _estrai_gemini(dati):
+    candidati = dati.get('candidates') or [{}]
+    candidato = candidati[0] or {}
+    parti = (candidato.get('content') or {}).get('parts') or []
+    testo = ''.join(p.get('text') or '' for p in parti
+                    if isinstance(p, dict) and not p.get('thought'))
+    uso = dati.get('usageMetadata') or {}
+    uscita = _intero(uso.get('candidatesTokenCount'))
+    pensiero = _intero(uso.get('thoughtsTokenCount'))
+    if pensiero is not None:
+        uscita = (uscita or 0) + pensiero   # i token di ragionamento si pagano come uscita
+    motivo = candidato.get('finishReason') or (dati.get('promptFeedback') or {}).get('blockReason')
+    return RispostaIA(testo.strip(), _intero(uso.get('promptTokenCount')), uscita,
+                      motivo, motivo == 'MAX_TOKENS')
+
+
+_PROVIDER_CLOUD = {
+    'anthropic': (_richiesta_anthropic, _estrai_anthropic),
+    'openai':    (_richiesta_openai, _estrai_openai),
+    'gemini':    (_richiesta_gemini, _estrai_gemini),
+}
+
+
+# --- invio con retry -------------------------------------------------------
+
+def _ritentabile(errore):
+    if isinstance(errore, httpx.TransportError):   # TimeoutException compresa
+        return True
+    risposta = getattr(errore, 'response', None)
+    status = getattr(risposta, 'status_code', None)
+    return status is not None and (status == 429 or status >= 500)
+
+
+def _descrivi_errore(errore):
+    """Descrizione per il log: tipo e status, mai l'URL o le intestazioni."""
+    status = getattr(getattr(errore, 'response', None), 'status_code', None)
+    return f'HTTP {status}' if status is not None else type(errore).__name__
+
+
+def _post_con_retry(url, headers, corpo, timeout, etichetta):
+    for tentativo, ritardo in enumerate((*_RITARDI_RETRY, None), start=1):
         try:
-            response = client.post(url, json=payload, params={"key": api_key})
-            if response.status_code in _GEMINI_TRANSIENT_ERRORS and attempt < len(_GEMINI_RETRY_DELAYS):
-                last_exc = None
-                continue
-            response.raise_for_status()
-            return response.json()
-        except Exception as e:
-            last_exc = e
-            if hasattr(e, 'response') and e.response.status_code not in _GEMINI_TRANSIENT_ERRORS:
+            risposta = httpx.post(url, headers=headers, json=corpo, timeout=timeout)
+            risposta.raise_for_status()
+            return risposta.json()
+        except (httpx.TransportError, httpx.HTTPStatusError) as e:
+            if ritardo is None or not _ritentabile(e):
                 raise
-    raise last_exc
+            logger.warning('Chiamata IA %s: tentativo %d fallito (%s), nuovo tentativo fra %d s',
+                           etichetta, tentativo, _descrivi_errore(e), ritardo)
+            _attendi(ritardo)
 
 
-def _call_gemini(system_prompt, user_message, api_key, model, max_tokens=4096):
-    """Chiama l'API nativa Google Gemini (solo testo)."""
-    import httpx
+def _chiama_ia(cfg_ia, sistema, testo_utente, *, modello, max_tokens,
+               pdf_path=None, timeout=None):
+    """Una chiamata al provider di `cfg_ia` (dict di _get_ai_config).
 
-    url = _GEMINI_GENERATE_URL.format(model=model)
-    payload = {
-        "system_instruction": {"parts": [{"text": system_prompt}]},
-        "contents": [{"parts": [{"text": user_message}]}],
-        "generationConfig": {
-            "maxOutputTokens": max_tokens,
-            "temperature": 0.1,
-            "thinkingConfig": {"thinkingBudget": 0},
-        },
-    }
-    with httpx.Client(timeout=300.0) as client:
-        data = _gemini_post(client, url, payload, api_key)
+    Restituisce una RispostaIA. Solleva RispostaTroncata se il modello ha
+    esaurito max_tokens, l'errore httpx originale se i tentativi non bastano,
+    ValueError se l'URL locale non e' ammesso.
+    """
+    provider = cfg_ia.get('provider')
+    if provider in _PROVIDER_CLOUD:
+        costruisci, estrai = _PROVIDER_CLOUD[provider]
+    else:
+        # ollama, lmstudio, openai_compatible: il modello e' quello locale
+        costruisci, estrai = _richiesta_locale, _estrai_openai
+        modello = cfg_ia.get('local_model') or modello
+    if timeout is None:
+        timeout = _TIMEOUT_PDF if pdf_path else _TIMEOUT_TESTO
 
-    return _gemini_extract_text(data)
+    url, headers, corpo = costruisci(cfg_ia, sistema, testo_utente, modello,
+                                     max_tokens, pdf_path)
+    dati = _post_con_retry(url, headers, corpo, timeout, f'{provider}/{modello}')
+    risposta = estrai(dati)
 
-
-def _call_gemini_with_pdf(system_prompt, user_text, pdf_path, api_key, model, max_tokens=4096):
-    """Chiama l'API nativa Google Gemini con un PDF in-line base64."""
-    import httpx
-
-    pdf_data = _pdf_to_base64(pdf_path)
-    url = _GEMINI_GENERATE_URL.format(model=model)
-    payload = {
-        "system_instruction": {"parts": [{"text": system_prompt}]},
-        "contents": [{
-            "parts": [
-                {"inline_data": {"mime_type": "application/pdf", "data": pdf_data}},
-                {"text": user_text},
-            ]
-        }],
-        "generationConfig": {
-            "maxOutputTokens": max_tokens,
-            "temperature": 0.1,
-            "thinkingConfig": {"thinkingBudget": 0},
-        },
-    }
-    with httpx.Client(timeout=300.0) as client:
-        data = _gemini_post(client, url, payload, api_key)
-
-    return _gemini_extract_text(data)
+    if risposta.troncata:
+        logger.warning('Risposta IA troncata: %s/%s, max_tokens=%d, token in uscita=%s',
+                       provider, modello, max_tokens, risposta.token_output)
+        raise RispostaTroncata(
+            f"Risposta del modello {modello} troncata: aumentare il limite o ridurre il documento",
+            risposta)
+    if not risposta.testo:
+        logger.warning('Risposta IA vuota: %s/%s (motivo: %s)',
+                       provider, modello, risposta.motivo_stop)
+    return risposta
 
 
-def _call_openai(system_prompt, user_message, api_key, model, max_tokens=4096):
-    """Chiama l'API OpenAI (cloud) — solo testo."""
-    import httpx
+# Involucri per i chiamanti esistenti: restano finche' il Task 2 non li sposta
+# su _chiama_ia, poi si rimuovono.
 
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user",   "content": user_message},
-        ],
-        "max_tokens": max_tokens,
-        "temperature": 0.1,
-    }
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type":  "application/json",
-    }
-    with httpx.Client(timeout=300.0) as client:
-        response = client.post(_OPENAI_API_URL, json=payload, headers=headers)
-        response.raise_for_status()
-        data = response.json()
-
-    return data["choices"][0]["message"]["content"].strip()
-
-
-def _call_openai_with_pdf(system_prompt, user_text, pdf_path, api_key, model, max_tokens=4096):
-    """Chiama l'API OpenAI con un PDF in-line base64 (supportato da GPT-4o e GPT-4o-mini)."""
-    import httpx
-
-    pdf_data = _pdf_to_base64(pdf_path)
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "file",
-                        "file": {
-                            "filename": os.path.basename(pdf_path),
-                            "file_data": f"data:application/pdf;base64,{pdf_data}",
-                        },
-                    },
-                    {"type": "text", "text": user_text},
-                ],
-            },
-        ],
-        "max_tokens": max_tokens,
-        "temperature": 0.1,
-    }
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type":  "application/json",
-    }
-    with httpx.Client(timeout=300.0) as client:
-        response = client.post(_OPENAI_API_URL, json=payload, headers=headers)
-        response.raise_for_status()
-        data = response.json()
-
-    return data["choices"][0]["message"]["content"].strip()
+def _cfg_chiamata(api_key, config, struttura_id):
+    cfg_ia = _get_ai_config(config, struttura_id)
+    if api_key and cfg_ia['provider'] == 'anthropic':
+        cfg_ia = dict(cfg_ia, api_key=api_key)
+    return cfg_ia
 
 
 def _call_ai(system_prompt, user_message, api_key, model, max_tokens=4096, config=None, struttura_id=None):
-    """Unified AI call that routes to the correct provider."""
-    ai_cfg = _get_ai_config(config, struttura_id)
-    provider = ai_cfg['provider']
-
-    if provider == 'anthropic':
-        return _call_anthropic(system_prompt, user_message, api_key, model, max_tokens)
-    elif provider == 'gemini':
-        return _call_gemini(system_prompt, user_message, ai_cfg['gemini_api_key'], model, max_tokens)
-    elif provider == 'openai':
-        return _call_openai(system_prompt, user_message, ai_cfg['openai_api_key'], model, max_tokens)
-    else:
-        # ollama, lmstudio, openai_compatible
-        base_url = ai_cfg['local_base_url']
-        local_model = ai_cfg['local_model'] or model
-        return _call_openai_compatible(system_prompt, user_message, base_url, local_model,
-                                       max_tokens, ai_cfg['local_url_allowlist'])
+    """Involucro su _chiama_ia: restituisce solo il testo."""
+    cfg_ia = _cfg_chiamata(api_key, config, struttura_id)
+    return _chiama_ia(cfg_ia, system_prompt, user_message,
+                      modello=model, max_tokens=max_tokens).testo
 
 
 def _call_ai_with_pdf(system_prompt, user_text, pdf_path, api_key, model, max_tokens=4096, config=None, struttura_id=None):
     """Chiama l'AI con un documento PDF. Supporto nativo per Anthropic, Gemini e OpenAI."""
-    ai_cfg = _get_ai_config(config, struttura_id)
-    provider = ai_cfg['provider']
-
-    if provider == 'anthropic':
-        return _call_anthropic_with_pdf(system_prompt, user_text, pdf_path, api_key, model, max_tokens)
-    elif provider == 'gemini':
-        return _call_gemini_with_pdf(system_prompt, user_text, pdf_path, ai_cfg['gemini_api_key'], model, max_tokens)
-    elif provider == 'openai':
-        return _call_openai_with_pdf(system_prompt, user_text, pdf_path, ai_cfg['openai_api_key'], model, max_tokens)
-    else:
-        # Modelli locali: non supportano PDF nativamente — estrae il testo
-        pdf_text = extract_from_pdf(pdf_path)
-        if not pdf_text or len(pdf_text.strip()) < 20:
-            raise ValueError(
-                "Il PDF è scansionato (immagine) e il provider AI locale non supporta "
-                "l'analisi diretta di PDF. Utilizzare Anthropic, Gemini o OpenAI."
-            )
-        combined = f"{user_text}\n\n{pdf_text[:15000]}"
-        return _call_ai(system_prompt, combined, api_key, model, max_tokens, config, struttura_id)
+    cfg_ia = _cfg_chiamata(api_key, config, struttura_id)
+    if cfg_ia['provider'] in _PROVIDER_CLOUD:
+        return _chiama_ia(cfg_ia, system_prompt, user_text, modello=model,
+                          max_tokens=max_tokens, pdf_path=pdf_path).testo
+    # Modelli locali: non supportano PDF nativamente — estrae il testo
+    pdf_text = extract_from_pdf(pdf_path)
+    if not pdf_text or len(pdf_text.strip()) < 20:
+        raise ValueError(
+            "Il PDF è scansionato (immagine) e il provider AI locale non supporta "
+            "l'analisi diretta di PDF. Utilizzare Anthropic, Gemini o OpenAI."
+        )
+    combined = f"{user_text}\n\n{pdf_text[:15000]}"
+    return _chiama_ia(cfg_ia, system_prompt, combined,
+                      modello=model, max_tokens=max_tokens).testo
 
 
 def is_anthropic_provider(config=None, struttura_id=None):
