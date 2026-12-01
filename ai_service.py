@@ -237,8 +237,14 @@ _ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages'
 _ANTHROPIC_VERSION = '2023-06-01'
 
 _RITARDI_RETRY = (2, 6, 15)   # secondi fra un tentativo e il successivo
-_TIMEOUT_TESTO = 60
-_TIMEOUT_PDF = 120
+# La risposta non in streaming non manda niente finche' la generazione non
+# finisce: il timeout di lettura e' l'intero tempo concesso al modello. I
+# server locali, spesso su CPU, ne hanno bisogno di piu'.
+_TIMEOUT_CLOUD = 180
+_TIMEOUT_LOCALE = 300
+# Un ReadTimeout vuol dire una generazione lunga, gia' pagata e magari ancora
+# in corso sul server: si ritenta una sola volta, non tre.
+_MAX_RETRY_READ_TIMEOUT = 1
 
 
 @dataclass
@@ -466,12 +472,17 @@ def _descrivi_errore(errore):
 
 
 def _post_con_retry(url, headers, corpo, timeout, etichetta):
+    read_timeout = 0
     for tentativo, ritardo in enumerate((*_RITARDI_RETRY, None), start=1):
         try:
             risposta = httpx.post(url, headers=headers, json=corpo, timeout=timeout)
             risposta.raise_for_status()
             return risposta.json()
         except (httpx.TransportError, httpx.HTTPStatusError) as e:
+            if isinstance(e, httpx.ReadTimeout):
+                read_timeout += 1
+                if read_timeout > _MAX_RETRY_READ_TIMEOUT:
+                    raise
             if ritardo is None or not _ritentabile(e):
                 raise
             logger.warning('Chiamata IA %s: tentativo %d fallito (%s), nuovo tentativo fra %d s',
@@ -495,7 +506,7 @@ def _chiama_ia(cfg_ia, sistema, testo_utente, *, modello, max_tokens,
         costruisci, estrai = _richiesta_locale, _estrai_openai
         modello = cfg_ia.get('local_model') or modello
     if timeout is None:
-        timeout = _TIMEOUT_PDF if pdf_path else _TIMEOUT_TESTO
+        timeout = _TIMEOUT_CLOUD if provider in _PROVIDER_CLOUD else _TIMEOUT_LOCALE
 
     url, headers, corpo = costruisci(cfg_ia, sistema, testo_utente, modello,
                                      max_tokens, pdf_path)

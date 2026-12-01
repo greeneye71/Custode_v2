@@ -163,9 +163,24 @@ def test_retry_su_429_e_503_poi_ok(monkeypatch, attese):
     assert r.testo == 'ok' and attese == [2, 6]
 
 
-def test_retry_timeout_senza_response(monkeypatch, attese):
+def test_read_timeout_ritentato_una_sola_volta(monkeypatch, attese):
+    # Una generazione scaduta e' gia' pagata: un solo nuovo tentativo.
     finto = _usa(monkeypatch, httpx.ReadTimeout('scaduto'))
     with pytest.raises(httpx.ReadTimeout):
+        _chiama_ia(CFG_OPENAI, 's', 'u', modello='gpt-4.1', max_tokens=10)
+    assert len(finto.chiamate) == 2
+    assert attese == [2]
+
+
+def test_read_timeout_poi_ok(monkeypatch, attese):
+    _usa(monkeypatch, httpx.ReadTimeout('scaduto'), (200, json_openai('ok')))
+    r = _chiama_ia(CFG_OPENAI, 's', 'u', modello='gpt-4.1', max_tokens=10)
+    assert r.testo == 'ok' and attese == [2]
+
+
+def test_altri_timeout_senza_response_ritentati_tre_volte(monkeypatch, attese):
+    finto = _usa(monkeypatch, httpx.ConnectTimeout('scaduto'))
+    with pytest.raises(httpx.ConnectTimeout):
         _chiama_ia(CFG_OPENAI, 's', 'u', modello='gpt-4.1', max_tokens=10)
     assert attese == [2, 6, 15]
     assert len(finto.chiamate) == 4
@@ -248,18 +263,28 @@ def test_nessun_header_beta_pdf(monkeypatch, attese, tmp_path):
     assert blocco['type'] == 'document' and blocco['source']['type'] == 'base64'
 
 
-def test_timeout_pdf_120(monkeypatch, attese, tmp_path):
+def test_timeout_pdf_cloud_180(monkeypatch, attese, tmp_path):
     finto = _usa(monkeypatch, (200, json_anthropic()))
     _chiama_ia(CFG_ANTHROPIC, 's', 'u', modello='claude-sonnet-5-5', max_tokens=10,
                pdf_path=_pdf_finto(tmp_path))
-    assert finto.chiamate[0][1]['timeout'] == 120
+    assert finto.chiamate[0][1]['timeout'] == 180
 
 
-def test_timeout_testo_60_ed_esplicito(monkeypatch, attese):
-    finto = _usa(monkeypatch, (200, json_openai()), (200, json_openai()))
-    _chiama_ia(CFG_OPENAI, 's', 'u', modello='gpt-4.1', max_tokens=10)
+@pytest.mark.parametrize('cfg, atteso', [
+    (CFG_ANTHROPIC, 180), (CFG_OPENAI, 180), (CFG_GEMINI, 180), (CFG_LOCALE, 300),
+], ids=['anthropic', 'openai', 'gemini', 'locale'])
+def test_timeout_testo_cloud_180_locale_300(monkeypatch, attese, cfg, atteso):
+    corpo = {'anthropic': json_anthropic(), 'gemini': json_gemini()}.get(
+        cfg['provider'], json_openai())
+    finto = _usa(monkeypatch, (200, corpo))
+    _chiama_ia(cfg, 's', 'u', modello='m', max_tokens=10)
+    assert finto.chiamate[0][1]['timeout'] == atteso
+
+
+def test_timeout_esplicito_prevale(monkeypatch, attese):
+    finto = _usa(monkeypatch, (200, json_openai()))
     _chiama_ia(CFG_OPENAI, 's', 'u', modello='gpt-4.1', max_tokens=10, timeout=7)
-    assert [c[1]['timeout'] for c in finto.chiamate] == [60, 7]
+    assert finto.chiamate[0][1]['timeout'] == 7
 
 
 def test_gemini_chiave_in_header_mai_nell_url(monkeypatch, attese):
