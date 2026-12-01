@@ -513,7 +513,7 @@ git push
 - Modify: `config.example.json` (`version` 2.9.1), `CHANGELOG.md`, `CLAUDE.md` (versione in testa; tabella `uso_ia_principale` fra le key tables; `ia_principale_consentita`; catalogo e chiavi `catalogo_modelli_*`; `_chiama_ia` nella riga `ai_service.py`; `schema_ia.py` fra i servizi Flask-free), `docs/DEPLOYMENT.md` solo se la procedura cambia (atteso: no, la migrazione è automatica all'avvio)
 - Test: suite completa
 
-- [ ] **Step 1:** test: `tests/test_versione*.py` in `tests/test_versione_schema.py` aggiungere `test_versione_2_9_1`: `json.load(open('config.example.json'))['version'] == '2.9.1'`.
+- [ ] **Step 1:** in `tests/test_versione_schema.py` aggiungere `test_versione_2_9_1`: `json.load(open('config.example.json'))['version'] == '2.9.1'`.
 - [ ] **Step 2:** `python -m pytest tests/test_versione_schema.py -q` → fallisce.
 - [ ] **Step 3:** aggiornare i file sopra; CHANGELOG con sezioni Robustezza / Provider principale / Catalogo / Correzioni (monitor email non-Anthropic).
 - [ ] **Step 4:** `python -m pytest tests/ -q` (circa 4 minuti) → tutto verde.
