@@ -69,9 +69,6 @@ def check_emails_for_division(email_cfg, app_config, db_path):
         app_config: application config dict
         db_path: path to the SQLite database
     """
-    import sqlite3
-    from ai_service import extract_text_from_file, parse_verbale_with_ai
-
     account = email_cfg['email_account']
     server = email_cfg['imap_server']
     port = email_cfg.get('imap_port', 993)
@@ -87,14 +84,14 @@ def check_emails_for_division(email_cfg, app_config, db_path):
             logger.error(f"Errore decrittazione password per {account}: {e}")
             return
 
-    from ai_service import get_ai_config
+    # Configurazione AI risolta una volta per giro di casella: vale per tutti
+    # i messaggi e gli allegati di questo giro.
+    from ai_service import get_ai_config, check_ai_configured
     struttura_id = email_cfg.get('struttura_id')
-    ai_cfg = get_ai_config(struttura_id=struttura_id, config=app_config)
-    api_key = ai_cfg['api_key']
-    ai_model = ai_cfg['model_email']
-
-    if not api_key:
-        logger.warning("Chiave API Anthropic non configurata, skip analisi email.")
+    cfg_ia = get_ai_config(struttura_id=struttura_id, config=app_config)
+    ai_ok, ai_errore = check_ai_configured(cfg_ia=cfg_ia)
+    if not ai_ok:
+        logger.warning("AI non configurata, skip analisi email di %s: %s", account, ai_errore)
         return
 
     # Connect to IMAP
@@ -138,7 +135,7 @@ def check_emails_for_division(email_cfg, app_config, db_path):
         for msg_id in msg_ids:
             try:
                 _process_email(
-                    mail, msg_id, divisione_id, api_key, ai_model,
+                    mail, msg_id, divisione_id, cfg_ia,
                     uploads_dir, db_path, account, app_config=app_config,
                     struttura_id=struttura_id, uploads_rel=uploads_rel
                 )
@@ -174,10 +171,13 @@ def _segna_letta(mail, msg_id, account):
         logger.warning(f"Impossibile segnare come letta l'email {msg_id} di {account}: {e}")
 
 
-def _process_email(mail, msg_id, divisione_id, api_key, ai_model, uploads_dir, db_path, account, app_config=None, struttura_id=None, uploads_rel='email'):
-    """Process a single email message: extract PDF attachments and analyze."""
+def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, account, app_config=None, struttura_id=None, uploads_rel='email'):
+    """Process a single email message: extract PDF attachments and analyze.
+
+    `cfg_ia` e' la configurazione AI gia' risolta dal giro di casella.
+    """
     import sqlite3
-    from ai_service import parse_verbale_with_ai, classify_email_document_type, analyze_verifiche_with_ai
+    import ai_service
 
     # BODY.PEEK[] non tocca il flag \Seen: e' chi chiama a segnare il
     # messaggio come letto, e solo se l'elaborazione e' arrivata in fondo.
@@ -243,25 +243,27 @@ def _process_email(mail, msg_id, divisione_id, api_key, ai_model, uploads_dir, d
             with open(pdf_path, 'wb') as f:
                 f.write(att['data'])
 
-            # Extract text from PDF (may return empty for scanned/image PDFs or on encoding errors)
-            from ai_service import extract_from_pdf
+            # Testo vuoto = PDF scansionato. Un'eccezione = PDF illeggibile:
+            # finisce nel record 'failed' qui sotto con il suo motivo, invece
+            # di passare per un'immagine da mandare all'AI.
             try:
-                pdf_text = extract_from_pdf(pdf_path)
+                pdf_text = ai_service.extract_from_pdf(pdf_path)
             except Exception as pdfplumber_err:
-                err_msg = str(pdfplumber_err).encode('ascii', errors='replace').decode('ascii')
-                logger.warning(f"pdfplumber error su {att['filename']}: {err_msg}")
-                pdf_text = ''
-            scanned_pdf = not pdf_text or len(pdf_text.strip()) < 20
+                raise ValueError(f"PDF illeggibile: {pdfplumber_err}") from pdfplumber_err
+            scanned_pdf = len(pdf_text.strip()) < 20
+            ai_model = cfg_ia['model_email']
+            uso = ai_service.UsoIA()
 
             if scanned_pdf:
-                logger.info(f"PDF scansionato rilevato: {att['filename']} - uso API documento Claude")
+                logger.info(f"PDF scansionato rilevato: {att['filename']} - analisi diretta del PDF")
 
             # Classifica tipo documento
             if scanned_pdf:
-                from ai_service import classify_email_document_type_from_pdf_document
-                doc_type = classify_email_document_type_from_pdf_document(pdf_path, api_key, ai_model, config=app_config, struttura_id=struttura_id)
+                doc_type = ai_service.classify_email_document_type_from_pdf_document(
+                    pdf_path, cfg_ia, ai_model, uso=uso)
             else:
-                doc_type = classify_email_document_type(pdf_text, api_key, ai_model, config=app_config, struttura_id=struttura_id)
+                doc_type = ai_service.classify_email_document_type(
+                    pdf_text, cfg_ia, ai_model, uso=uso)
             logger.info(f"Tipo documento rilevato: {doc_type} per {att['filename']}")
 
             # M14: se il tipo non e' riconosciuto il documento non viene
@@ -285,11 +287,10 @@ def _process_email(mail, msg_id, divisione_id, api_key, ai_model, uploads_dir, d
 
             elif doc_type == 'verifica_elettrica':
                 # Branch verifiche di sicurezza elettrica
-                if scanned_pdf:
-                    from ai_service import analyze_verifiche_from_pdf_document
-                    items, ai_response = analyze_verifiche_from_pdf_document(pdf_path, api_key, ai_model, config=app_config, struttura_id=struttura_id)
-                else:
-                    items, ai_response = analyze_verifiche_with_ai(pdf_text, api_key, ai_model, config=app_config, struttura_id=struttura_id)
+                items, ai_response = ai_service.analizza_testo_o_pdf(
+                    ai_service.analyze_verifiche_with_ai,
+                    ai_service.analyze_verifiche_from_pdf_document,
+                    pdf_text, pdf_path, scanned_pdf, cfg_ia, ai_model, uso=uso)
                 apparecchio_id = None
                 tipo_import_value = 'verifica_elettrica'
                 righe_preview = []
@@ -363,11 +364,10 @@ def _process_email(mail, msg_id, divisione_id, api_key, ai_model, uploads_dir, d
             else:
                 # Branch manutenzioni — il documento può contenere più interventi
                 tipo_import_value = 'verbale_email'
-                if scanned_pdf:
-                    from ai_service import parse_verbale_from_pdf_document
-                    parsed_items, ai_response = parse_verbale_from_pdf_document(pdf_path, api_key, ai_model, config=app_config, struttura_id=struttura_id)
-                else:
-                    parsed_items, ai_response = parse_verbale_with_ai(pdf_text, api_key, ai_model, config=app_config, struttura_id=struttura_id)
+                parsed_items, ai_response = ai_service.analizza_testo_o_pdf(
+                    ai_service.parse_verbale_with_ai,
+                    ai_service.parse_verbale_from_pdf_document,
+                    pdf_text, pdf_path, scanned_pdf, cfg_ia, ai_model, uso=uso)
 
                 imported_count = 0
                 last_apparecchio_id = None

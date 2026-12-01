@@ -55,3 +55,30 @@ def app(tmp_path):
 @pytest.fixture
 def client(app):
     return app.test_client()
+
+
+@pytest.fixture
+def pdf_verifiche_sintetico(tmp_path):
+    """PDF di tre pagine generato al volo, una verifica di sicurezza per pagina.
+
+    Sintetico per costruzione: nessun documento reale finisce nei test. I font
+    standard di fpdf2 coprono solo latin-1, quindi le caselle del modulo sono
+    scritte "[x]" e "[ ]" invece dei simboli di spunta e di casella vuota.
+    """
+    from fpdf import FPDF
+
+    pdf = FPDF()
+    pdf.set_font('Helvetica', size=11)
+    for n in range(1, 4):
+        pdf.add_page()
+        for riga in (
+            'VERIFICA DI SICUREZZA ELETTRICA CEI EN 62353',
+            f'Cod: INV-000{n}',
+            f'Fabbricante: ACME Medical  Modello: Pulsar {n}  Sn: SN-TEST-{n}',
+            '[x] Esame a vista',
+            '[ ] Non conforme',
+        ):
+            pdf.cell(0, 8, riga, new_x='LMARGIN', new_y='NEXT')
+    percorso = tmp_path / 'verifiche_sintetiche.pdf'
+    pdf.output(str(percorso))
+    return str(percorso)

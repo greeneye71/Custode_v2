@@ -130,7 +130,7 @@ class CasellaFinta:
 def _processa(casella):
     import email_monitor
     return email_monitor._process_email(
-        casella, b'1', 1, 'chiave', 'modello', '/tmp/x', '/tmp/x.sqlite', {},
+        casella, b'1', 1, {'model_email': 'modello'}, '/tmp/x', '/tmp/x.sqlite', {},
         app_config={'single_struttura': False}, struttura_id=1)
 
 

@@ -239,18 +239,22 @@ def analizza():
         return redirect(url_for('import.upload'))
     ext = allegati.estensione(file.filename)
 
-    # Check AI config before saving file
     config = current_app.config['APP_CONFIG']
-    from ai_service import check_ai_configured
-    _struttura_id_check = getattr(g, 'struttura_id', None)
-    ai_ok, ai_error = check_ai_configured(config=config, struttura_id=_struttura_id_check)
-    if not ai_ok:
-        flash(ai_error, 'danger')
-        return redirect(url_for('import.upload'))
 
     # struttura_id derivata dalla divisione selezionata (fonte autoritativa)
     _div_row = query_one("SELECT struttura_id FROM divisioni WHERE id = ?", (divisione_id,))
-    _struttura_import = _div_row['struttura_id'] if _div_row else _struttura_id_check
+    _struttura_import = _div_row['struttura_id'] if _div_row else getattr(g, 'struttura_id', None)
+
+    # La configurazione AI si risolve una volta sola, qui, per la struttura
+    # dell'import (non g.struttura_id: un superadmin che non impersona ha None
+    # e avrebbe controllato la configurazione globale). Il thread la riceve
+    # gia' risolta e non rilegge strutture_config a ogni pagina.
+    from ai_service import check_ai_configured, get_ai_config
+    cfg_ia = get_ai_config(struttura_id=_struttura_import, config=config)
+    ai_ok, ai_error = check_ai_configured(cfg_ia=cfg_ia)
+    if not ai_ok:
+        flash(ai_error, 'danger')
+        return redirect(url_for('import.upload'))
 
     # M07: uno slot di analisi si prenota prima di salvare il file. Senza tetto
     # ogni upload faceva partire un thread in piu', e bastavano pochi documenti
@@ -293,7 +297,6 @@ def analizza():
         # Capture request-context values before leaving the request
         app_obj = current_app._get_current_object()
         uploads_path = current_app.config['UPLOADS_PATH']
-        from ai_service import get_ai_config as _gac
         # _struttura_import (non g.struttura_id) e' il valore autoritativo: e'
         # lo stesso gia' usato sopra per l'INSERT in import_history.
         # g.struttura_id puo' essere None (superadmin che non impersona, admin
@@ -303,8 +306,6 @@ def analizza():
         # match automatico degli apparecchi (_match_apparecchi), che allora
         # cercava su tutte le strutture.
         _struttura_id = _struttura_import
-        _ai_cfg = _gac(struttura_id=_struttura_id, config=config)
-        api_key = _ai_cfg['api_key']
         user_id = g.user['id']
         remote_addr = request.remote_addr
 
@@ -314,7 +315,7 @@ def analizza():
             _struttura_id,
             _run_import_async,
             args=(app_obj, import_id, filepath, ext, file.filename, filename,
-                  divisione_id, config, api_key, timestamp,
+                  divisione_id, cfg_ia, timestamp,
                   user_id, remote_addr, uploads_path, _struttura_id),
             nome=f'import-{import_id}',
         )
@@ -364,40 +365,53 @@ def stato(id):
 # Background async analysis (no Flask request context)
 # ---------------------------------------------------------------------------
 
+def _fallisci_import(import_id, messaggio):
+    execute("UPDATE import_history SET stato='failed', errori_dettaglio=? WHERE id=?",
+            (messaggio, import_id))
+
+
 def _run_import_async(app, import_id, filepath, ext, orig_name, safe_name,
-                      divisione_id, config, api_key, timestamp,
-                      user_id, remote_addr, uploads_path, struttura_id=None):
-    """Thread target: classify + analyze document, populate import_preview."""
+                      divisione_id, cfg_ia, timestamp,
+                      user_id, remote_addr, uploads_path, struttura_id=None,
+                      uso=None):
+    """Thread target: classify + analyze document, populate import_preview.
+
+    `cfg_ia` e' la configurazione AI gia' risolta da analizza(): qui non si
+    rilegge. `uso` somma i token di classificazione e analisi.
+    """
     with app.app_context():
         try:
             from ai_service import (
-                extract_text_from_file,
+                extract_text_from_file, UsoIA,
                 classify_document_type, classify_document_type_from_pdf,
-                is_anthropic_provider,
             )
+            if uso is None:
+                uso = UsoIA()
 
-            text = extract_text_from_file(filepath, ext)
+            try:
+                text = extract_text_from_file(filepath, ext)
+            except Exception as e:
+                if ext != 'pdf':
+                    raise
+                # Un PDF che non si apre non e' un PDF scansionato: dirlo
+                # invece di mandarlo all'AI come immagine.
+                _fallisci_import(import_id, f'PDF illeggibile: {e}'[:1000])
+                return
             is_scanned = not text or len(text.strip()) < 10
 
-            from ai_service import get_ai_config
-            ai_cfg = get_ai_config(struttura_id=struttura_id, config=config)
-            classify_model = ai_cfg['model_email']
+            classify_model = cfg_ia['model_email']
             if is_scanned and ext == 'pdf':
-                if not is_anthropic_provider(config=config, struttura_id=struttura_id):
-                    execute(
-                        "UPDATE import_history SET stato='failed', errori_dettaglio=? WHERE id=?",
-                        ('PDF scansionato non supportato con provider AI locale.', import_id))
+                if cfg_ia['provider'] != 'anthropic':
+                    _fallisci_import(
+                        import_id, 'PDF scansionato non supportato con provider AI locale.')
                     return
                 doc_type = classify_document_type_from_pdf(
-                    filepath, api_key, classify_model, config=config, struttura_id=struttura_id)
+                    filepath, cfg_ia, classify_model, uso=uso)
             else:
-                doc_type = classify_document_type(
-                    text, api_key, classify_model, config=config, struttura_id=struttura_id)
+                doc_type = classify_document_type(text, cfg_ia, classify_model, uso=uso)
 
             if doc_type not in ('inventario', 'verbale_manutenzione', 'verifica_elettrica'):
-                execute(
-                    "UPDATE import_history SET stato='failed', errori_dettaglio=? WHERE id=?",
-                    ('Tipo documento non riconosciuto dall\'AI.', import_id))
+                _fallisci_import(import_id, 'Tipo documento non riconosciuto dall\'AI.')
                 return
 
             execute("UPDATE import_history SET tipo_import=? WHERE id=?",
@@ -405,53 +419,113 @@ def _run_import_async(app, import_id, filepath, ext, orig_name, safe_name,
 
             if doc_type == 'inventario':
                 _run_inventario(import_id, filepath, ext, text, is_scanned,
-                                orig_name, safe_name, divisione_id, config, api_key,
+                                orig_name, safe_name, divisione_id, cfg_ia,
                                 user_id, remote_addr, uploads_path,
-                                struttura_id=struttura_id)
+                                struttura_id=struttura_id, uso=uso)
             elif doc_type == 'verbale_manutenzione':
                 _run_verbali(import_id, filepath, ext, text, is_scanned,
-                             orig_name, safe_name, divisione_id, config, api_key,
+                             orig_name, safe_name, divisione_id, cfg_ia,
                              timestamp, user_id, remote_addr, uploads_path,
-                             struttura_id=struttura_id)
+                             struttura_id=struttura_id, uso=uso)
             else:
                 _run_verifiche(import_id, filepath, ext, text, is_scanned,
-                               orig_name, safe_name, divisione_id, config, api_key,
+                               orig_name, safe_name, divisione_id, cfg_ia,
                                timestamp, user_id, remote_addr, uploads_path,
-                               struttura_id=struttura_id)
+                               struttura_id=struttura_id, uso=uso)
 
         except Exception as e:
+            # Qui arrivano anche RispostaTroncata ("Risposta del modello ...
+            # troncata: ...") e TestoTroppoLungo di un Excel/CSV ("Documento
+            # troppo lungo per l'analisi (N caratteri): dividerlo"): il loro
+            # messaggio e' gia' quello da mostrare.
             logger.error(f"Import async error (import_id={import_id}): {e}", exc_info=True)
             try:
-                execute(
-                    "UPDATE import_history SET stato='failed', errori_dettaglio=? WHERE id=?",
-                    (str(e)[:1000], import_id))
+                _fallisci_import(import_id, str(e)[:1000])
             except Exception:
                 pass
 
 
+def _analizza_documento(analizza_testo, analizza_pdf, riga_errore, campo_messaggio,
+                        import_id, filepath, ext, text, is_scanned, cfg_ia, timestamp,
+                        uploads_path, uso):
+    """Elementi estratti da verbali o verifiche, pagina per pagina se il PDF
+    ne ha piu' d'una.
+
+    Una pagina che fallisce (anche per risposta troncata) diventa una riga
+    `_errore` con il motivo leggibile in `campo_messaggio`; un documento intero
+    che fallisce solleva, e l'import diventa 'failed'.
+    """
+    from ai_service import (
+        get_pdf_page_count, extract_text_from_pdf_page, split_pdf_pages,
+        analizza_testo_o_pdf,
+    )
+    model = cfg_ia['model_import']
+
+    if ext != 'pdf':
+        items, _ = analizza_testo(text, cfg_ia, model, uso=uso)
+        for item in items:
+            item['_pagina'] = 0
+        return items
+
+    if get_pdf_page_count(filepath) <= 1:
+        items, _ = analizza_testo_o_pdf(analizza_testo, analizza_pdf, text, filepath,
+                                        is_scanned, cfg_ia, model, uso=uso)
+        for item in items:
+            item['_pagina'] = 1
+            item['_page_file'] = os.path.relpath(filepath, uploads_path)
+        return items
+
+    all_items = []
+    pages_dir = os.path.join(uploads_path, 'import', f'pages_{timestamp}')
+    page_paths = split_pdf_pages(filepath, pages_dir)
+    for i, page_path in enumerate(page_paths):
+        page_file = os.path.relpath(page_path, uploads_path)
+        try:
+            page_text = extract_text_from_pdf_page(filepath, i)
+            page_is_scanned = not page_text or len(page_text.strip()) < 10
+            items, _ = analizza_testo_o_pdf(analizza_testo, analizza_pdf, page_text,
+                                            page_path, page_is_scanned, cfg_ia, model,
+                                            uso=uso)
+            for item in items:
+                item['_pagina'] = i + 1
+                item['_page_file'] = page_file
+            all_items.extend(items)
+        except Exception as e:
+            logger.warning('Import %s, pagina %d non analizzata: %s', import_id, i + 1, e)
+            all_items.append({
+                **riga_errore, campo_messaggio: f'Errore analisi pagina {i+1}: {e}',
+                '_pagina': i + 1, '_page_file': page_file, '_errore': True,
+            })
+    return all_items
+
+
 def _run_inventario(import_id, filepath, ext, text, is_scanned,
-                    orig_name, safe_name, divisione_id, config, api_key,
-                    user_id, remote_addr, uploads_path, struttura_id=None):
+                    orig_name, safe_name, divisione_id, cfg_ia,
+                    user_id, remote_addr, uploads_path, struttura_id=None, uso=None):
     """Analyze inventory document and populate import_preview. Runs in background thread."""
     from ai_service import (
         analyze_inventory_with_ai, analyze_inventory_from_pdf_document,
-        find_duplicates, get_ai_config,
+        find_duplicates, TestoTroppoLungo,
     )
-    ai_cfg = get_ai_config(config=config, struttura_id=struttura_id)
-    model = ai_cfg['model_import']
+    model = cfg_ia['model_import']
 
-    if is_scanned and ext == 'pdf':
+    items = None
+    if not (is_scanned and ext == 'pdf'):
+        try:
+            items, ai_response = analyze_inventory_with_ai(text, cfg_ia, model, uso=uso)
+            text_summary = f"[System prompt + extracted text ({len(text)} chars)]"
+        except TestoTroppoLungo:
+            # Un Excel o un CSV non hanno altra via: l'errore arriva al
+            # chiamante. Un PDF si manda intero al modello.
+            if ext != 'pdf':
+                raise
+    if items is None:
         items, ai_response = analyze_inventory_from_pdf_document(
-            filepath, api_key, model, config=config, struttura_id=struttura_id)
-        text_summary = f"[PDF scansionato — analisi diretta AI ({len(ai_response)} chars)]"
-    else:
-        items, ai_response = analyze_inventory_with_ai(text, api_key, model, config=config, struttura_id=struttura_id)
-        text_summary = f"[System prompt + extracted text ({len(text)} chars)]"
+            filepath, cfg_ia, model, uso=uso)
+        text_summary = f"[PDF — analisi diretta AI ({len(ai_response)} chars)]"
 
     if not items:
-        execute(
-            "UPDATE import_history SET stato='failed', errori_dettaglio=? WHERE id=?",
-            ('Nessun apparecchio trovato nel documento.', import_id))
+        _fallisci_import(import_id, 'Nessun apparecchio trovato nel documento.')
         return
 
     enriched_items = find_duplicates(items, divisione_id, struttura_id=struttura_id)
@@ -480,76 +554,12 @@ def _run_inventario(import_id, filepath, ext, text, is_scanned,
                  struttura_id=struttura_id)
 
 
-def _run_verbali(import_id, filepath, ext, text, is_scanned,
-                 orig_name, safe_name, divisione_id, config, api_key,
-                 timestamp, user_id, remote_addr, uploads_path, struttura_id=None):
-    """Analyze maintenance report(s). Runs in background thread."""
-    from ai_service import (
-        parse_verbale_with_ai, parse_verbale_from_pdf_document,
-        get_pdf_page_count, extract_text_from_pdf_page, split_pdf_pages,
-        get_ai_config,
-    )
-    ai_cfg = get_ai_config(config=config, struttura_id=struttura_id)
-    model = ai_cfg['model_import']
-    all_items = []
-
-    if ext == 'pdf':
-        page_count = get_pdf_page_count(filepath)
-        if page_count > 1:
-            pages_dir = os.path.join(uploads_path, 'import', f'pages_{timestamp}')
-            page_paths = split_pdf_pages(filepath, pages_dir)
-            for i, page_path in enumerate(page_paths):
-                page_text = extract_text_from_pdf_page(filepath, i)
-                page_is_scanned = not page_text or len(page_text.strip()) < 10
-                try:
-                    if page_is_scanned:
-                        items, _ = parse_verbale_from_pdf_document(
-                            page_path, api_key, model, config=config, struttura_id=struttura_id)
-                    else:
-                        items, _ = parse_verbale_with_ai(
-                            page_text, api_key, model, config=config, struttura_id=struttura_id)
-                    for item in items:
-                        item['_pagina'] = i + 1
-                        item['_page_file'] = os.path.relpath(page_path, uploads_path)
-                    all_items.extend(items)
-                except Exception as e:
-                    all_items.append({
-                        'matricola': '', 'tipo': '', 'data_intervento': '',
-                        'descrizione': f'Errore analisi pagina {i+1}: {e}',
-                        '_pagina': i + 1,
-                        '_page_file': os.path.relpath(page_path, uploads_path),
-                        '_errore': True,
-                    })
-        else:
-            if is_scanned:
-                items, _ = parse_verbale_from_pdf_document(
-                    filepath, api_key, model, config=config, struttura_id=struttura_id)
-            else:
-                items, _ = parse_verbale_with_ai(text, api_key, model, config=config, struttura_id=struttura_id)
-            for item in items:
-                item['_pagina'] = 1
-                item['_page_file'] = os.path.relpath(filepath, uploads_path)
-            all_items = items
-    else:
-        items, _ = parse_verbale_with_ai(text, api_key, model, config=config, struttura_id=struttura_id)
-        for item in items:
-            item['_pagina'] = 0
-        all_items = items
-
-    if not all_items:
-        execute(
-            "UPDATE import_history SET stato='failed', errori_dettaglio=? WHERE id=?",
-            ('Nessun intervento di manutenzione trovato nel documento.', import_id))
-        return
-
-    _match_apparecchi(all_items, struttura_id=struttura_id)
-
+def _salva_anteprima(import_id, tipo_import, prompt_etichetta, all_items):
     execute(
         """UPDATE import_history SET
-           tipo_import='verbale_manutenzione', totale_righe=?, ai_prompt=?, ai_response=?
+           tipo_import=?, totale_righe=?, ai_prompt=?, ai_response=?
            WHERE id=?""",
-        (len(all_items),
-         f"[VERBALE_SYSTEM_PROMPT — {len(all_items)} interventi]",
+        (tipo_import, len(all_items), prompt_etichetta,
          json.dumps(all_items, ensure_ascii=False), import_id))
 
     for i, item in enumerate(all_items):
@@ -565,96 +575,53 @@ def _run_verbali(import_id, filepath, ext, text, is_scanned,
         )
 
     execute("UPDATE import_history SET stato='completed' WHERE id=?", (import_id,))
+
+
+def _run_verbali(import_id, filepath, ext, text, is_scanned,
+                 orig_name, safe_name, divisione_id, cfg_ia,
+                 timestamp, user_id, remote_addr, uploads_path, struttura_id=None,
+                 uso=None):
+    """Analyze maintenance report(s). Runs in background thread."""
+    from ai_service import parse_verbale_with_ai, parse_verbale_from_pdf_document
+
+    all_items = _analizza_documento(
+        parse_verbale_with_ai, parse_verbale_from_pdf_document,
+        {'matricola': '', 'tipo': '', 'data_intervento': ''}, 'descrizione',
+        import_id, filepath, ext, text, is_scanned, cfg_ia, timestamp,
+        uploads_path, uso)
+
+    if not all_items:
+        _fallisci_import(import_id, 'Nessun intervento di manutenzione trovato nel documento.')
+        return
+
+    _match_apparecchi(all_items, struttura_id=struttura_id)
+    _salva_anteprima(import_id, 'verbale_manutenzione',
+                     f"[VERBALE_SYSTEM_PROMPT — {len(all_items)} interventi]", all_items)
     log_attivita(user_id, 'import_analisi', 'import_history', import_id,
                  f"Verbali: {orig_name} ({len(all_items)} interventi trovati)", remote_addr,
                  struttura_id=struttura_id)
 
 
 def _run_verifiche(import_id, filepath, ext, text, is_scanned,
-                   orig_name, safe_name, divisione_id, config, api_key,
-                   timestamp, user_id, remote_addr, uploads_path, struttura_id=None):
+                   orig_name, safe_name, divisione_id, cfg_ia,
+                   timestamp, user_id, remote_addr, uploads_path, struttura_id=None,
+                   uso=None):
     """Analyze electrical safety verification(s). Runs in background thread."""
-    from ai_service import (
-        analyze_verifiche_with_ai, analyze_verifiche_from_pdf_document,
-        get_pdf_page_count, extract_text_from_pdf_page, split_pdf_pages,
-        get_ai_config,
-    )
-    ai_cfg = get_ai_config(config=config, struttura_id=struttura_id)
-    model = ai_cfg['model_import']
-    all_items = []
+    from ai_service import analyze_verifiche_with_ai, analyze_verifiche_from_pdf_document
 
-    if ext == 'pdf':
-        page_count = get_pdf_page_count(filepath)
-        if page_count > 1:
-            pages_dir = os.path.join(uploads_path, 'import', f'pages_{timestamp}')
-            page_paths = split_pdf_pages(filepath, pages_dir)
-            for i, page_path in enumerate(page_paths):
-                page_text = extract_text_from_pdf_page(filepath, i)
-                page_is_scanned = not page_text or len(page_text.strip()) < 10
-                try:
-                    if page_is_scanned:
-                        items, _ = analyze_verifiche_from_pdf_document(
-                            page_path, api_key, model, config=config, struttura_id=struttura_id)
-                    else:
-                        items, _ = analyze_verifiche_with_ai(
-                            page_text, api_key, model, config=config, struttura_id=struttura_id)
-                    for item in items:
-                        item['_pagina'] = i + 1
-                        item['_page_file'] = os.path.relpath(page_path, uploads_path)
-                    all_items.extend(items)
-                except Exception as e:
-                    all_items.append({
-                        'matricola': '', 'data_verifica': '', 'esito': '',
-                        'note': f'Errore analisi pagina {i+1}: {e}',
-                        '_pagina': i + 1,
-                        '_page_file': os.path.relpath(page_path, uploads_path),
-                        '_errore': True,
-                    })
-        else:
-            if is_scanned:
-                items, _ = analyze_verifiche_from_pdf_document(
-                    filepath, api_key, model, config=config, struttura_id=struttura_id)
-            else:
-                items, _ = analyze_verifiche_with_ai(text, api_key, model, config=config, struttura_id=struttura_id)
-            for item in items:
-                item['_pagina'] = 1
-                item['_page_file'] = os.path.relpath(filepath, uploads_path)
-            all_items = items
-    else:
-        items, _ = analyze_verifiche_with_ai(text, api_key, model, config=config, struttura_id=struttura_id)
-        for item in items:
-            item['_pagina'] = 0
-        all_items = items
+    all_items = _analizza_documento(
+        analyze_verifiche_with_ai, analyze_verifiche_from_pdf_document,
+        {'matricola': '', 'data_verifica': '', 'esito': ''}, 'note',
+        import_id, filepath, ext, text, is_scanned, cfg_ia, timestamp,
+        uploads_path, uso)
 
     if not all_items:
-        execute(
-            "UPDATE import_history SET stato='failed', errori_dettaglio=? WHERE id=?",
-            ('Nessuna verifica di sicurezza trovata nel documento.', import_id))
+        _fallisci_import(import_id, 'Nessuna verifica di sicurezza trovata nel documento.')
         return
 
     _match_apparecchi(all_items, struttura_id=struttura_id)
-
-    execute(
-        """UPDATE import_history SET
-           tipo_import='verifica_elettrica', totale_righe=?, ai_prompt=?, ai_response=?
-           WHERE id=?""",
-        (len(all_items),
-         f"[VERIFICA_BATCH_SYSTEM_PROMPT — {len(all_items)} verifiche]",
-         json.dumps(all_items, ensure_ascii=False), import_id))
-
-    for i, item in enumerate(all_items):
-        match_id = item.pop('_match_id', None)
-        confidenza = item.pop('_match_confidenza', 1.0 if match_id else 0.0)
-        execute(
-            """INSERT INTO import_preview
-               (import_id, riga_numero, dati_estratti, apparecchio_match_id,
-                match_confidence, stato)
-               VALUES (?, ?, ?, ?, ?, 'pending')""",
-            (import_id, i + 1, json.dumps(item, ensure_ascii=False),
-             match_id, confidenza)
-        )
-
-    execute("UPDATE import_history SET stato='completed' WHERE id=?", (import_id,))
+    _salva_anteprima(import_id, 'verifica_elettrica',
+                     f"[VERIFICA_BATCH_SYSTEM_PROMPT — {len(all_items)} verifiche]", all_items)
     log_attivita(user_id, 'import_analisi', 'import_history', import_id,
                  f"Verifiche: {orig_name} ({len(all_items)} verifiche trovate)", remote_addr,
                  struttura_id=struttura_id)

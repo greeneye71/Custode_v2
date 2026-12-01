@@ -117,10 +117,10 @@ def test_match_automatico_non_trova_apparecchi_di_altre_strutture(client, app, m
     monkeypatch.setattr(ai_service, 'extract_text_from_file',
                         lambda filepath, filetype: 'testo estratto di prova, non vuoto')
     monkeypatch.setattr(ai_service, 'classify_document_type',
-                        lambda text, api_key, model, config=None, struttura_id=None: 'verbale_manutenzione')
+                        lambda text, cfg_ia, modello, uso=None: 'verbale_manutenzione')
     monkeypatch.setattr(
         ai_service, 'parse_verbale_with_ai',
-        lambda pdf_text, api_key, model='x', config=None, struttura_id=None: (
+        lambda pdf_text, cfg_ia, modello, uso=None: (
             [{'matricola': 'DUP-001', 'tipo': 'preventiva', 'data_intervento': '2026-01-01'}],
             'risposta finta'
         )

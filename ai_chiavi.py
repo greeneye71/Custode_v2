@@ -50,8 +50,8 @@ DEFAULT_AI = {
     'anthropic_api_key': '',
     'gemini_api_key':    '',
     'openai_api_key':    '',
-    'ai_import_model':   'claude-sonnet-4-20250514',
-    'ai_email_model':    'claude-haiku-4-5-20251001',
+    'ai_import_model':   'claude-sonnet-5-5',
+    'ai_email_model':    'claude-haiku-5-5',
     'ai_local_base_url': 'http://localhost:11434',
     'ai_local_model':    '',
 }

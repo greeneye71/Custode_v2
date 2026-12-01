@@ -142,12 +142,10 @@ _OPENAI_API_URL = 'https://api.openai.com/v1/chat/completions'
 
 # Model lists (used by struttura config UI and test-ai endpoint)
 ANTHROPIC_MODELS = [
-    ('claude-opus-4-6',            'Claude Opus 4.6 — Massima potenza'),
-    ('claude-sonnet-4-6',          'Claude Sonnet 4.6 — Bilanciato (consigliato import)'),
-    ('claude-sonnet-4-20250514',   'Claude Sonnet 4 — Maggio 2025'),
-    ('claude-haiku-4-5-20251001',  'Claude Haiku 4.5 — Veloce (consigliato email)'),
-    ('claude-3-5-sonnet-20241022', 'Claude 3.5 Sonnet — Ottobre 2024'),
-    ('claude-3-haiku-20240307',    'Claude 3 Haiku — Legacy veloce'),
+    ('claude-opus-5-5',   'Claude Opus 5.5 — Massima potenza'),
+    ('claude-sonnet-5-5', 'Claude Sonnet 5.5 — Bilanciato (consigliato import)'),
+    ('claude-haiku-5-5',  'Claude Haiku 5.5 — Veloce (consigliato email)'),
+    ('claude-fable-5-2',  'Claude Fable 5.2 — Il piu\' capace, costo elevato'),
 ]
 
 GEMINI_MODELS = [
@@ -525,39 +523,70 @@ def _chiama_ia(cfg_ia, sistema, testo_utente, *, modello, max_tokens,
     return risposta
 
 
-# Involucri per i chiamanti esistenti: restano finche' il Task 2 non li sposta
-# su _chiama_ia, poi si rimuovono.
+# --- uso dai flussi di analisi ---------------------------------------------
+#
+# La configurazione si risolve una volta per analisi (import_bp.analizza, un
+# giro di casella in email_monitor) e arriva qui gia' fatta come `cfg_ia`. Il
+# testo non si tronca piu' in silenzio: oltre il limite si solleva
+# TestoTroppoLungo e il chiamante sceglie la via PDF o pagina per pagina.
 
-def _cfg_chiamata(api_key, config, struttura_id):
-    cfg_ia = _get_ai_config(config, struttura_id)
-    if api_key and cfg_ia['provider'] == 'anthropic':
-        cfg_ia = dict(cfg_ia, api_key=api_key)
-    return cfg_ia
-
-
-def _call_ai(system_prompt, user_message, api_key, model, max_tokens=4096, config=None, struttura_id=None):
-    """Involucro su _chiama_ia: restituisce solo il testo."""
-    cfg_ia = _cfg_chiamata(api_key, config, struttura_id)
-    return _chiama_ia(cfg_ia, system_prompt, user_message,
-                      modello=model, max_tokens=max_tokens).testo
+_MAX_CARATTERI_TESTO = 15000
+# Il limite di uscita conta anche il ragionamento: i modelli che pensano
+# (gpt-5*/o*, Gemini 2.5 Pro, Claude 5.x che ragiona di default) esaurivano i
+# 20-200 token di una classificazione prima di scrivere la parola. E' un
+# tetto, non un costo: un modello che risponde subito ne usa pochi lo stesso.
+_MAX_TOKENS_CLASSIFICAZIONE = 2048
 
 
-def _call_ai_with_pdf(system_prompt, user_text, pdf_path, api_key, model, max_tokens=4096, config=None, struttura_id=None):
-    """Chiama l'AI con un documento PDF. Supporto nativo per Anthropic, Gemini e OpenAI."""
-    cfg_ia = _cfg_chiamata(api_key, config, struttura_id)
-    if cfg_ia['provider'] in _PROVIDER_CLOUD:
-        return _chiama_ia(cfg_ia, system_prompt, user_text, modello=model,
-                          max_tokens=max_tokens, pdf_path=pdf_path).testo
-    # Modelli locali: non supportano PDF nativamente — estrae il testo
-    pdf_text = extract_from_pdf(pdf_path)
-    if not pdf_text or len(pdf_text.strip()) < 20:
+class TestoTroppoLungo(ValueError):
+    """Il testo supera _MAX_CARATTERI_TESTO: analizzarlo tagliato darebbe un
+    risultato incompleto senza che nessuno se ne accorga."""
+
+    def __init__(self, caratteri):
+        super().__init__(
+            f"Documento troppo lungo per l'analisi ({caratteri} caratteri): dividerlo")
+        self.caratteri = caratteri
+
+
+def _controlla_lunghezza(testo):
+    if len(testo) > _MAX_CARATTERI_TESTO:
+        logger.warning("Testo troppo lungo per l'analisi: %d caratteri (limite %d)",
+                       len(testo), _MAX_CARATTERI_TESTO)
+        raise TestoTroppoLungo(len(testo))
+    return testo
+
+
+def _chiama_contando(cfg_ia, sistema, testo_utente, modello, max_tokens, uso,
+                     pdf_path=None):
+    """_chiama_ia che somma l'uso in `uso`, anche quando la risposta e'
+    troncata: quei token sono stati spesi comunque."""
+    try:
+        risposta = _chiama_ia(cfg_ia, sistema, testo_utente, modello=modello,
+                              max_tokens=max_tokens, pdf_path=pdf_path)
+    except RispostaTroncata as e:
+        if uso is not None:
+            uso.aggiungi(e.risposta)
+        raise
+    if uso is not None:
+        uso.aggiungi(risposta)
+    return risposta
+
+
+def _chiama_con_pdf(cfg_ia, sistema, istruzione, pdf_path, modello, max_tokens, uso):
+    """Chiamata su un PDF: i provider cloud lo leggono direttamente, a quelli
+    locali si manda il testo estratto."""
+    if cfg_ia.get('provider') in _PROVIDER_CLOUD:
+        return _chiama_contando(cfg_ia, sistema, istruzione, modello, max_tokens,
+                                uso, pdf_path=pdf_path)
+    testo = extract_from_pdf(pdf_path)
+    if len(testo.strip()) < 20:
         raise ValueError(
             "Il PDF è scansionato (immagine) e il provider AI locale non supporta "
             "l'analisi diretta di PDF. Utilizzare Anthropic, Gemini o OpenAI."
         )
-    combined = f"{user_text}\n\n{pdf_text[:15000]}"
-    return _chiama_ia(cfg_ia, system_prompt, combined,
-                      modello=model, max_tokens=max_tokens).testo
+    _controlla_lunghezza(testo)
+    return _chiama_contando(cfg_ia, sistema, f"{istruzione}\n\n{testo}", modello,
+                            max_tokens, uso)
 
 
 def is_anthropic_provider(config=None, struttura_id=None):
@@ -566,9 +595,11 @@ def is_anthropic_provider(config=None, struttura_id=None):
     return ai_cfg['provider'] == 'anthropic'
 
 
-def check_ai_configured(config=None, struttura_id=None):
-    """Check if AI is properly configured. Returns (ok, error_message)."""
-    ai_cfg = _get_ai_config(config, struttura_id)
+def check_ai_configured(config=None, struttura_id=None, cfg_ia=None):
+    """Check if AI is properly configured. Returns (ok, error_message).
+
+    Con `cfg_ia` gia' risolto non rilegge la configurazione."""
+    ai_cfg = cfg_ia if cfg_ia is not None else _get_ai_config(config, struttura_id)
     provider = ai_cfg['provider']
 
     if provider == 'anthropic':
@@ -627,29 +658,36 @@ def _extract_from_excel(filepath):
 
 
 def extract_from_pdf(filepath):
-    """Extract text from PDF using pdfplumber."""
+    """Testo di un PDF (pdfplumber).
+
+    Un PDF che non si apre o non si legge solleva: restituire '' lo faceva
+    passare per scansionato, e l'errore vero spariva. Una stringa vuota vuol
+    dire soltanto "nessun testo", cioe' un PDF fatto di immagini.
+    """
     import pdfplumber
     text_parts = []
     try:
         with pdfplumber.open(filepath) as pdf:
-            for page in pdf.pages:
+            for numero, page in enumerate(pdf.pages, start=1):
+                text = page.extract_text()
+                if text:
+                    text_parts.append(text)
+                # Le tabelle sono un di piu' sul testo gia' estratto: una
+                # tabella che pdfplumber non sa ricostruire non rende il PDF
+                # illeggibile.
                 try:
-                    text = page.extract_text()
-                    if text:
-                        text_parts.append(text)
-                except Exception:
-                    pass
-                try:
-                    tables = page.extract_tables()
-                    for table in tables:
+                    for table in page.extract_tables():
                         for row in table:
                             if row:
                                 values = [str(cell) if cell else '' for cell in row]
                                 text_parts.append('\t'.join(values))
-                except Exception:
-                    pass
-    except Exception:
-        pass
+                except Exception as e:
+                    logger.warning('Tabelle non estratte da %s, pagina %d: %s',
+                                   os.path.basename(filepath), numero, e)
+    except Exception as e:
+        logger.warning('PDF illeggibile %s: %s: %s',
+                       os.path.basename(filepath), type(e).__name__, e)
+        raise
     return '\n'.join(text_parts)
 
 
@@ -773,98 +811,142 @@ def _parse_classification_result(result):
 # ---------------------------------------------------------------------------
 # Inventory analysis
 # ---------------------------------------------------------------------------
+#
+# Firme comuni: (testo|percorso, cfg_ia, modello, *, uso=None). `cfg_ia` e'
+# il dict di get_ai_config() risolto una volta dal chiamante, `uso` un UsoIA
+# che somma i token di tutte le chiamate di un'analisi. Le funzioni su testo
+# sollevano TestoTroppoLungo oltre _MAX_CARATTERI_TESTO, quelle su PDF
+# RispostaTroncata se il modello esaurisce il limite di uscita.
 
-def analyze_inventory_with_ai(text, api_key, model='claude-sonnet-4-20250514', config=None, struttura_id=None):
+_ISTRUZIONE_CLASSIFICA_EMAIL = (
+    "Rispondi solo con una parola: 'verifica_elettrica' se il documento riguarda "
+    "verifiche di sicurezza elettrica (IEC 62353, corrente di dispersione, messa a "
+    "terra), oppure 'manutenzione' negli altri casi.")
+
+
+def analizza_testo_o_pdf(analizza_testo, analizza_pdf, testo, pdf_path, scansionato,
+                         cfg_ia, modello, *, uso=None):
+    """Analizza il testo estratto da un PDF; passa al PDF stesso se il testo
+    manca (scansionato) o e' troppo lungo per essere mandato intero.
+
+    `analizza_testo`/`analizza_pdf` sono la coppia *_with_ai / *_from_pdf_document
+    dello stesso tipo di documento."""
+    if not scansionato:
+        try:
+            return analizza_testo(testo, cfg_ia, modello, uso=uso)
+        except TestoTroppoLungo:
+            logger.info('Testo troppo lungo, analisi diretta del PDF %s',
+                        os.path.basename(pdf_path))
+    return analizza_pdf(pdf_path, cfg_ia, modello, uso=uso)
+
+
+def _elenco(response_text):
+    items = _parse_json_response(response_text, array=True)
+    if not isinstance(items, list):
+        items = [items]
+    return items, response_text
+
+
+def analyze_inventory_with_ai(text, cfg_ia, modello, *, uso=None):
     """Send extracted text to AI for structured parsing."""
-    response_text = _call_ai(
-        INVENTORY_SYSTEM_PROMPT,
-        f"Analizza il seguente inventario ed estrai i dati degli apparecchi:\n\n{text[:15000]}",
-        api_key, model, max_tokens=8192, config=config, struttura_id=struttura_id
-    )
-    items = _parse_json_response(response_text, array=True)
-    if not isinstance(items, list):
-        items = [items]
-    return items, response_text
+    _controlla_lunghezza(text)
+    risposta = _chiama_contando(
+        cfg_ia, INVENTORY_SYSTEM_PROMPT,
+        f"Analizza il seguente inventario ed estrai i dati degli apparecchi:\n\n{text}",
+        modello, 8192, uso)
+    return _elenco(risposta.testo)
 
 
-def analyze_inventory_from_pdf_document(filepath, api_key, model='claude-sonnet-4-20250514', config=None, struttura_id=None):
+def analyze_inventory_from_pdf_document(filepath, cfg_ia, modello, *, uso=None):
     """Analyze a scanned PDF inventory document."""
-    response_text = _call_ai_with_pdf(
-        INVENTORY_SYSTEM_PROMPT,
+    risposta = _chiama_con_pdf(
+        cfg_ia, INVENTORY_SYSTEM_PROMPT,
         "Analizza questo inventario ed estrai i dati degli apparecchi.",
-        filepath, api_key, model, max_tokens=8192, config=config, struttura_id=struttura_id
-    )
-    items = _parse_json_response(response_text, array=True)
-    if not isinstance(items, list):
-        items = [items]
-    return items, response_text
+        filepath, modello, 8192, uso)
+    return _elenco(risposta.testo)
 
 
 # ---------------------------------------------------------------------------
 # Verbale (maintenance report) parsing
 # ---------------------------------------------------------------------------
 
-def parse_verbale_with_ai(pdf_text, api_key, model='claude-haiku-4-5-20251001', config=None, struttura_id=None):
+def parse_verbale_with_ai(pdf_text, cfg_ia, modello, *, uso=None):
     """Parse maintenance data from text."""
-    response_text = _call_ai(
-        VERBALE_SYSTEM_PROMPT,
-        f"Analizza il seguente verbale di manutenzione:\n\n{pdf_text[:15000]}",
-        api_key, model, max_tokens=4096, config=config, struttura_id=struttura_id
-    )
-    items = _parse_json_response(response_text, array=True)
-    if not isinstance(items, list):
-        items = [items]
-    return items, response_text
+    _controlla_lunghezza(pdf_text)
+    risposta = _chiama_contando(
+        cfg_ia, VERBALE_SYSTEM_PROMPT,
+        f"Analizza il seguente verbale di manutenzione:\n\n{pdf_text}",
+        modello, 4096, uso)
+    return _elenco(risposta.testo)
 
 
-def parse_verbale_from_pdf_document(filepath, api_key, model='claude-haiku-4-5-20251001', config=None, struttura_id=None):
+def parse_verbale_from_pdf_document(filepath, cfg_ia, modello, *, uso=None):
     """Parse a scanned PDF maintenance report."""
-    response_text = _call_ai_with_pdf(
-        VERBALE_SYSTEM_PROMPT,
+    risposta = _chiama_con_pdf(
+        cfg_ia, VERBALE_SYSTEM_PROMPT,
         "Analizza questo verbale di manutenzione ed estrai tutti gli interventi presenti.",
-        filepath, api_key, model, max_tokens=4096, config=config, struttura_id=struttura_id
-    )
-    items = _parse_json_response(response_text, array=True)
-    if not isinstance(items, list):
-        items = [items]
-    return items, response_text
+        filepath, modello, 4096, uso)
+    return _elenco(risposta.testo)
 
 
 # ---------------------------------------------------------------------------
 # Verifiche (electrical safety) parsing
 # ---------------------------------------------------------------------------
 
-def analyze_verifiche_with_ai(text, api_key, model='claude-haiku-4-5-20251001', config=None, struttura_id=None):
+def analyze_verifiche_with_ai(text, cfg_ia, modello, *, uso=None):
     """Extract electrical safety verifications from text."""
-    response_text = _call_ai(
-        VERIFICA_BATCH_SYSTEM_PROMPT,
-        f"Analizza il seguente documento ed estrai i dati delle verifiche di sicurezza elettrica:\n\n{text[:15000]}",
-        api_key, model, max_tokens=4096, config=config, struttura_id=struttura_id
-    )
-    items = _parse_json_response(response_text, array=True)
-    if not isinstance(items, list):
-        items = [items]
-    return items, response_text
+    _controlla_lunghezza(text)
+    risposta = _chiama_contando(
+        cfg_ia, VERIFICA_BATCH_SYSTEM_PROMPT,
+        "Analizza il seguente documento ed estrai i dati delle verifiche di "
+        f"sicurezza elettrica:\n\n{text}",
+        modello, 4096, uso)
+    return _elenco(risposta.testo)
 
 
-def analyze_verifiche_from_pdf_document(filepath, api_key, model='claude-haiku-4-5-20251001', config=None, struttura_id=None):
+def analyze_verifiche_from_pdf_document(filepath, cfg_ia, modello, *, uso=None):
     """Analyze a scanned PDF electrical safety report."""
-    response_text = _call_ai_with_pdf(
-        VERIFICA_BATCH_SYSTEM_PROMPT,
+    risposta = _chiama_con_pdf(
+        cfg_ia, VERIFICA_BATCH_SYSTEM_PROMPT,
         "Analizza questo rapporto ed estrai i dati delle verifiche di sicurezza elettrica.",
-        filepath, api_key, model, max_tokens=4096, config=config, struttura_id=struttura_id
-    )
-    items = _parse_json_response(response_text, array=True)
-    if not isinstance(items, list):
-        items = [items]
-    return items, response_text
+        filepath, modello, 4096, uso)
+    return _elenco(risposta.testo)
 
 
 # ---------------------------------------------------------------------------
-# Email document classification
+# Classificazione
 # ---------------------------------------------------------------------------
 
-def classify_email_document_type(pdf_text, api_key, model='claude-haiku-4-5-20251001', config=None, struttura_id=None):
+def _testo_classificazione(cfg_ia, sistema, testo_utente, modello, uso, pdf_path=None):
+    """Testo della risposta di classificazione.
+
+    Una classificazione troncata non si butta: il parziale contiene spesso gia'
+    la parola cercata, e i token sono contati comunque da _chiama_contando.
+    """
+    try:
+        if pdf_path:
+            risposta = _chiama_con_pdf(cfg_ia, sistema, testo_utente, pdf_path,
+                                       modello, _MAX_TOKENS_CLASSIFICAZIONE, uso)
+        else:
+            risposta = _chiama_contando(cfg_ia, sistema, testo_utente, modello,
+                                        _MAX_TOKENS_CLASSIFICAZIONE, uso)
+        return risposta.testo
+    except RispostaTroncata as e:
+        logger.warning('Classificazione troncata (%s): si usa il testo parziale', modello)
+        return e.risposta.testo
+
+
+def _tipo_email(risposta):
+    risposta = (risposta or '').lower()
+    if 'verifica' in risposta:
+        return 'verifica_elettrica'
+    if 'manutenzione' in risposta:
+        return 'manutenzione'
+    # M14: se l'AI non si pronuncia, il documento resta da classificare.
+    return TIPO_NON_CLASSIFICATO
+
+
+def classify_email_document_type(pdf_text, cfg_ia, modello, *, uso=None):
     """Classify document type from PDF text.
     Returns: 'verifica_elettrica' | 'manutenzione' | 'da_classificare'
     """
@@ -890,40 +972,24 @@ def classify_email_document_type(pdf_text, api_key, model='claude-haiku-4-5-2025
 
     # Ambiguous: use AI
     try:
-        result = _call_ai(
-            "Rispondi solo con una parola: 'verifica_elettrica' se il documento riguarda verifiche di sicurezza elettrica (IEC 62353, corrente di dispersione, messa a terra), oppure 'manutenzione' negli altri casi.",
-            f"Classifica questo documento:\n\n{pdf_text[:2000]}",
-            api_key, model, max_tokens=20, config=config, struttura_id=struttura_id
-        )
-        risposta = result.lower()
-        if 'verifica' in risposta:
-            return 'verifica_elettrica'
-        if 'manutenzione' in risposta:
-            return 'manutenzione'
+        return _tipo_email(_testo_classificazione(
+            cfg_ia, _ISTRUZIONE_CLASSIFICA_EMAIL,
+            f"Classifica questo documento:\n\n{pdf_text[:2000]}", modello, uso))
     except Exception:
         logger.warning("Classificazione AI del documento email fallita", exc_info=True)
-    # M14: se l'AI non si pronuncia, il documento resta da classificare.
     return TIPO_NON_CLASSIFICATO
 
 
-def classify_email_document_type_from_pdf_document(filepath, api_key, model='claude-haiku-4-5-20251001', config=None, struttura_id=None):
+def classify_email_document_type_from_pdf_document(filepath, cfg_ia, modello, *, uso=None):
     """Classify document type for a scanned PDF.
     Returns: 'verifica_elettrica' | 'manutenzione' | 'da_classificare'
     """
     try:
-        result = _call_ai_with_pdf(
-            "Rispondi solo con una parola: 'verifica_elettrica' se il documento riguarda verifiche di sicurezza elettrica (IEC 62353, corrente di dispersione, messa a terra), oppure 'manutenzione' negli altri casi.",
-            "Classifica questo documento.",
-            filepath, api_key, model, max_tokens=200, config=config, struttura_id=struttura_id
-        )
-        risposta = result.lower()
-        if 'verifica' in risposta:
-            return 'verifica_elettrica'
-        if 'manutenzione' in risposta:
-            return 'manutenzione'
+        return _tipo_email(_testo_classificazione(
+            cfg_ia, _ISTRUZIONE_CLASSIFICA_EMAIL, "Classifica questo documento.",
+            modello, uso, pdf_path=filepath))
     except Exception:
         logger.warning("Classificazione AI del PDF scansionato fallita", exc_info=True)
-    # M14: se l'AI non si pronuncia, il documento resta da classificare.
     return TIPO_NON_CLASSIFICATO
 
 
@@ -931,7 +997,7 @@ def classify_email_document_type_from_pdf_document(filepath, api_key, model='cla
 # Unified document classification (import)
 # ---------------------------------------------------------------------------
 
-def classify_document_type(text, api_key, model='claude-haiku-4-5-20251001', config=None, struttura_id=None):
+def classify_document_type(text, cfg_ia, modello, *, uso=None):
     """Classify document type from extracted text.
     Returns: 'inventario' | 'verbale_manutenzione' | 'verifica_elettrica'
     """
@@ -964,25 +1030,21 @@ def classify_document_type(text, api_key, model='claude-haiku-4-5-20251001', con
     if i_score >= 1 and m_score == 0 and v_score == 0:
         return 'inventario'
 
-    # Ambiguous: use AI — exception propagates to caller
-    result = _call_ai(
-        CLASSIFICATION_SYSTEM_PROMPT,
-        f"Classifica questo documento:\n\n{text[:3000]}",
-        api_key, model, max_tokens=200, config=config, struttura_id=struttura_id
-    )
-    return _parse_classification_result(result)
+    # Ambiguous: use AI — exception propagates to caller.
+    # Il testo e' un campione per riconoscere il tipo, non da analizzare:
+    # qui il taglio e' voluto.
+    return _parse_classification_result(_testo_classificazione(
+        cfg_ia, CLASSIFICATION_SYSTEM_PROMPT,
+        f"Classifica questo documento:\n\n{text[:3000]}", modello, uso))
 
 
-def classify_document_type_from_pdf(filepath, api_key, model='claude-haiku-4-5-20251001', config=None, struttura_id=None):
+def classify_document_type_from_pdf(filepath, cfg_ia, modello, *, uso=None):
     """Classify document type from a scanned PDF.
     Returns: 'inventario' | 'verbale_manutenzione' | 'verifica_elettrica'
     """
-    result = _call_ai_with_pdf(
-        CLASSIFICATION_SYSTEM_PROMPT,
-        "Classifica questo documento.",
-        filepath, api_key, model, max_tokens=200, config=config, struttura_id=struttura_id
-    )
-    return _parse_classification_result(result)
+    return _parse_classification_result(_testo_classificazione(
+        cfg_ia, CLASSIFICATION_SYSTEM_PROMPT, "Classifica questo documento.",
+        modello, uso, pdf_path=filepath))
 
 
 # ---------------------------------------------------------------------------

@@ -278,7 +278,7 @@ def _lancia_monitor(app, scenario, monkeypatch, tipo_documento, elementi):
     os.makedirs(uploads_dir, exist_ok=True)
     email_monitor._process_email(
         FintaCasella(_email_con_pdf()), b'1', scenario['divisione'],
-        'chiave-finta', 'modello-finto', uploads_dir,
+        {'provider': 'anthropic', 'model_email': 'modello-finto'}, uploads_dir,
         app.config['DATABASE_PATH'], {},
         app_config={'single_struttura': False},
         struttura_id=scenario['struttura'])
