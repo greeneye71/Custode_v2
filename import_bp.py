@@ -388,6 +388,14 @@ def _run_import_async(app, import_id, filepath, ext, orig_name, safe_name,
             if uso is None:
                 uso = UsoIA()
 
+            # L'interruttore puo' essere stato spento mentre l'analisi era in
+            # coda: si rilegge la sola colonna, il resto di cfg_ia non cambia.
+            from ai_service import MESSAGGIO_PRINCIPALE_NON_CONSENTITO
+            from models import ia_principale_consentita
+            if cfg_ia.get('usa_principale') and not ia_principale_consentita(struttura_id):
+                _fallisci_import(import_id, MESSAGGIO_PRINCIPALE_NON_CONSENTITO)
+                return
+
             try:
                 text = extract_text_from_file(filepath, ext)
             except Exception as e:

@@ -29,7 +29,10 @@ CREATE TABLE IF NOT EXISTS strutture (
                       CHECK(modalita IN ('standard', 'avanzata')),
   attiva              INTEGER DEFAULT 1,
   created_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at          DATETIME DEFAULT CURRENT_TIMESTAMP
+  updated_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
+  -- Interruttore del provider IA principale (2.9.1, schema_ia.py): lo scrive
+  -- solo il superadmin, mai strutture_config.
+  ia_principale_consentita INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE INDEX IF NOT EXISTS idx_strutture_codice ON strutture(codice);

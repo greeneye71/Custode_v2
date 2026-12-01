@@ -294,11 +294,16 @@ def modifica(struttura_id):
     if request.method == 'POST':
         dati = _leggi_form_struttura(request.form)
         attiva = 1 if request.form.get('attiva') else 0
+        # Interruttore del provider IA principale: checkbox, quindi assente
+        # dal form quando e' spenta. Lo scrive solo questa rotta (superadmin).
+        ia_consentita = 1 if request.form.get('ia_principale_consentita') else 0
+        ia_cambiata = ia_consentita != int(struttura['ia_principale_consentita'])
 
         if not dati['nome']:
             flash('Il nome è obbligatorio.', 'danger')
             return render_template('strutture/form.html',
-                                   struttura=dict(struttura) | dict(request.form),
+                                   struttura=dict(struttura) | dict(request.form)
+                                   | {'ia_principale_consentita': ia_consentita},
                                    tipi_struttura=_TIPI_STRUTTURA,
                                    divisioni=divisioni)
 
@@ -319,6 +324,11 @@ def modifica(struttura_id):
                  dati['data_attivazione'], dati['scadenza_contratto'],
                  dati['note'], dati['modalita'], attiva, struttura_id)
             )
+            if ia_cambiata:
+                db.execute(
+                    "UPDATE strutture SET ia_principale_consentita=? WHERE id=?",
+                    (ia_consentita, struttura_id)
+                )
             _sync_divisioni_struttura(db, struttura_id, request.form)
             # Cascade quando la struttura viene disattivata
             if not attiva:
@@ -335,8 +345,12 @@ def modifica(struttura_id):
                     (struttura_id,)
                 )
             db.commit()
+            dettaglio = f'Struttura "{dati["nome"]}" modificata'
+            if ia_cambiata:
+                dettaglio += ('; IA principale: consentita' if ia_consentita
+                              else '; IA principale: non consentita')
             log_attivita(g.user['id'], 'modifica', 'struttura', struttura_id,
-                         f'Struttura "{dati["nome"]}" modificata')
+                         dettaglio)
             flash('Struttura aggiornata.', 'success')
             return redirect(url_for('strutture.index'))
         except ValueError as e:
@@ -352,7 +366,8 @@ def modifica(struttura_id):
                 pass
             current_app.logger.error(f'Errore modifica struttura {struttura_id}: {e}')
             flash('Errore durante il salvataggio. Riprovare.', 'danger')
-        struttura = dict(struttura) | dict(request.form)
+        struttura = (dict(struttura) | dict(request.form)
+                     | {'ia_principale_consentita': ia_consentita})
         divisioni = _get_divisioni_struttura(struttura_id)
 
     return render_template('strutture/form.html', struttura=struttura,

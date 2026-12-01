@@ -59,6 +59,13 @@
                 <label class="form-check-label" for="attiva">Struttura attiva</label>
               </div>
             </div>
+            <div class="col-12">
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" name="ia_principale_consentita" id="ia_principale_consentita" {% if struttura.get('ia_principale_consentita', 1) %}checked{% endif %}>
+                <label class="form-check-label" for="ia_principale_consentita">Consenti l'uso del provider IA principale</label>
+              </div>
+              <div class="form-text">Spento: senza chiave propria la struttura non analizza documenti, né da import né da email.</div>
+            </div>
             {% endif %}
           </div>
         </div>

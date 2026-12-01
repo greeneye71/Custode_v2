@@ -89,9 +89,12 @@ def check_emails_for_division(email_cfg, app_config, db_path):
     from ai_service import get_ai_config, check_ai_configured
     struttura_id = email_cfg.get('struttura_id')
     cfg_ia = get_ai_config(struttura_id=struttura_id, config=app_config)
+    # Vale per ogni provider (non solo la chiave Anthropic) e comprende
+    # l'interruttore del principale: una struttura spenta non analizza
+    # nemmeno i verbali che arrivano per email.
     ai_ok, ai_errore = check_ai_configured(cfg_ia=cfg_ia)
     if not ai_ok:
-        logger.warning("AI non configurata, skip analisi email di %s: %s", account, ai_errore)
+        logger.info("Analisi email di %s saltata: %s", account, ai_errore)
         return
 
     # Connect to IMAP
@@ -676,6 +679,11 @@ def check_all_emails(app):
 
     logger.info(f"Controllo account email: {imap_account}")
     try:
-        check_emails_for_division(email_cfg, app_config, db_path)
+        # Lo scheduler gira in un thread senza contesto applicativo, e la
+        # configurazione IA di struttura si legge con get_db(): senza questo
+        # contesto ogni giro finiva in "Working outside of application
+        # context" prima ancora di aprire la casella.
+        with app.app_context():
+            check_emails_for_division(email_cfg, app_config, db_path)
     except Exception as e:
         logger.error(f"Errore controllo email per {imap_account}: {e}")

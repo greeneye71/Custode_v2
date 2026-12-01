@@ -24,7 +24,7 @@ from typing import Optional
 
 import httpx
 
-from ai_chiavi import DEFAULT_AI, valore_globale
+from ai_chiavi import DEFAULT_AI, risolvi, usa_principale
 from sicurezza_url import valida_url_ai_locale, leggi_allowlist
 from validazione_dominio import TIPO_NON_CLASSIFICATO
 
@@ -192,13 +192,19 @@ def _get_ai_config(config=None, struttura_id=None):
         from flask import current_app
         config = current_app.config.get('APP_CONFIG', {})
 
+    # Le righe di strutture_config si leggono una volta sola e si risolvono
+    # tutte sulla stessa `config`: valori e "principale" non possono
+    # divergere fra loro.
     if struttura_id:
-        from models import get_struttura_config as _gsc
-        def _sc(chiave):
-            return _gsc(struttura_id, chiave, DEFAULT_AI[chiave])
+        from models import get_struttura_config_all, ia_principale_consentita
+        valori = get_struttura_config_all(struttura_id)
+        consentita = ia_principale_consentita(struttura_id)
     else:
-        def _sc(chiave):
-            return valore_globale(config, chiave, DEFAULT_AI[chiave])
+        valori = {}
+        consentita = True
+
+    def _sc(chiave):
+        return risolvi(chiave, valori.get(chiave), config, DEFAULT_AI[chiave])
 
     return {
         'provider':       _sc('ai_provider'),
@@ -214,6 +220,10 @@ def _get_ai_config(config=None, struttura_id=None):
         # limite che vincola l'admin di struttura e non deve poterlo allargare.
         # Per lo stesso motivo non compare in ai_chiavi.CHIAVI_AI.
         'local_url_allowlist': leggi_allowlist(config),
+        # Provider principale = chiave (o server locale) del sistema; il suo
+        # interruttore e' una colonna di strutture, scritta dal superadmin.
+        'usa_principale': usa_principale(valori, config),
+        'principale_consentita': consentita,
     }
 
 
@@ -595,11 +605,24 @@ def is_anthropic_provider(config=None, struttura_id=None):
     return ai_cfg['provider'] == 'anthropic'
 
 
+# Stesso messaggio per import, thread e email: per la struttura spenta l'IA
+# del sistema semplicemente non c'e'.
+MESSAGGIO_PRINCIPALE_NON_CONSENTITO = 'IA non configurata per questa struttura'
+
+
 def check_ai_configured(config=None, struttura_id=None, cfg_ia=None):
     """Check if AI is properly configured. Returns (ok, error_message).
 
     Con `cfg_ia` gia' risolto non rilegge la configurazione."""
     ai_cfg = cfg_ia if cfg_ia is not None else _get_ai_config(config, struttura_id)
+
+    # Prima di tutto l'interruttore: una struttura a cui il superadmin ha
+    # negato il principale non deve arrivare a usarlo, qualunque cosa dicano
+    # gli altri controlli. Un cfg_ia costruito a mano senza queste chiavi
+    # vale come "non principale".
+    if ai_cfg.get('usa_principale') and not ai_cfg.get('principale_consentita', True):
+        return False, MESSAGGIO_PRINCIPALE_NON_CONSENTITO
+
     provider = ai_cfg['provider']
 
     if provider == 'anthropic':

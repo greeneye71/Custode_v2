@@ -16,6 +16,7 @@ from schema_impianti import (
     SCHEMA_VERSION_IMPIANTI,
     tabelle_impianti_presenti,
 )
+from schema_ia import crea_tabelle_ia
 
 logger = logging.getLogger('medinventory.models')
 
@@ -643,6 +644,14 @@ ORDER BY prossima_scadenza ASC""",
             logger.warning(f"Migration step skipped (may already be applied): {e}")
     db.commit()
 
+    # Parte IA dello schema (2.9.1): come gli impianti, il DDL vive in un
+    # modulo senza Flask condiviso con migrate.py.
+    try:
+        crea_tabelle_ia(db)
+        db.commit()
+    except Exception as e:
+        logger.warning(f"Schema IA non applicato: {e}")
+
     # login_attempts.esito accetta anche 'reset' (2.6.2): il CHECK si cambia
     # solo ricostruendo la tabella. Nessuna chiave esterna la referenzia, e le
     # righe si conservano nominando le colonne di destinazione — senza elenco,
@@ -1184,6 +1193,22 @@ def set_struttura_config(struttura_id, chiave, valore):
            ON CONFLICT(struttura_id, chiave) DO UPDATE SET valore = excluded.valore""",
         (struttura_id, chiave, valore)
     )
+
+
+def ia_principale_consentita(struttura_id):
+    """Vero se la struttura puo' usare il provider IA principale.
+
+    Senza struttura (configurazione globale) non c'e' interruttore: vero.
+    Si legge solo dalla colonna di `strutture`, scritta dal superadmin, mai da
+    `strutture_config` (vedi schema_ia.py).
+    """
+    if not struttura_id:
+        return True
+    row = query_one(
+        "SELECT ia_principale_consentita FROM strutture WHERE id = ?",
+        (struttura_id,)
+    )
+    return row is None or bool(row['ia_principale_consentita'])
 
 
 def get_struttura_config_all(struttura_id):
