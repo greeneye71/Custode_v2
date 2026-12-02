@@ -364,6 +364,12 @@
                             <i class="bi bi-cpu"></i> Uso IA
                         </a>
                     </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint and (request.endpoint.startswith('admin.stato_sistema') or request.endpoint.startswith('admin.riferimenti_')) %}active{% endif %}"
+                           href="{{ url_for('admin.stato_sistema') }}">
+                            <i class="bi bi-heart-pulse"></i> Stato del sistema
+                        </a>
+                    </li>
                     {% endif %}
                     {% endif %}
                 </ul>

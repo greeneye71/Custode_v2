@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Conferma rimozione - {{ app_name }}{% endblock %}
+
+{% block content %}
+<div class="mb-4">
+    <h2 class="mb-1"><i class="bi bi-exclamation-triangle me-2"></i>Conferma rimozione</h2>
+    <p class="text-muted mb-0">
+        Verranno tolti dal database questi {{ elenco|length }} riferimenti e nessun altro.
+        I file su disco non vengono toccati.
+    </p>
+</div>
+
+{% if scartate %}
+<div class="alert alert-info">{{ scartate }} riferimenti non sono più mancanti o sono cambiati: esclusi.</div>
+{% endif %}
+
+<form method="POST" action="{{ url_for('admin.riferimenti_rimuovi') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="card mb-3">
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead><tr><th>Struttura</th><th>Tabella</th><th>Scheda</th><th>Percorso</th><th>Effetto</th></tr></thead>
+                <tbody>
+                {% for m in elenco %}
+                <tr>
+                    <td>{{ m.struttura_nome or '-' }}</td>
+                    <td>{{ m.tabella }}.{{ m.colonna }}</td>
+                    <td>{{ m.scheda }}</td>
+                    <td class="small"><code>{{ m.percorso }}</code></td>
+                    <td class="small">{{ effetti[m.effetto] }}<input type="hidden" name="chiave" value="{{ m.chiave }}"></td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <button type="submit" class="btn btn-danger">Conferma rimozione</button>
+    <a href="{{ url_for('admin.stato_sistema') }}" class="btn btn-outline-secondary">Annulla</a>
+</form>
+{% endblock %}

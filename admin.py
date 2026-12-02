@@ -1623,6 +1623,116 @@ def uso_ia():
 
 
 # ============================================================================
+# STATO DEL SISTEMA
+# ============================================================================
+
+EFFETTI_TESTO = {
+    'cancella': 'riga cancellata',
+    'svuota': 'campo svuotato, la scheda resta',
+    'segna': 'segnato come non più disponibile',
+}
+
+
+def _motivo_rifiuto_attuale(mancanti):
+    from allegati_mancanti import conta_riferimenti, motivo_rifiuto
+    return motivo_rifiuto(current_app.config['UPLOADS_PATH'], len(mancanti),
+                          conta_riferimenti(get_db()))
+
+
+@admin_bp.route('/stato-sistema')
+@operazione_globale_required
+def stato_sistema():
+    """Ultima diagnosi e riferimenti ad allegati mancanti (sola lettura)."""
+    import stato_sistema as ss
+    from allegati_mancanti import trova_mancanti
+    ultima = ss.leggi_stato(
+        ss.percorso_stato(current_app.config['DATABASE_PATH'])).get('ultima')
+    if ultima:
+        ordine = {'errore': 0, 'avviso': 1}
+        ultima = dict(ultima, esiti=sorted(
+            ultima.get('esiti', []), key=lambda e: ordine.get(e.get('gravita'), 2)))
+    # Calcolo dal vivo: l'elenco mostrato e' quello di adesso.
+    mancanti = trova_mancanti(get_db(), current_app.config['UPLOADS_PATH'])
+    motivo = _motivo_rifiuto_attuale(mancanti) if mancanti else None
+    return render_template('admin/stato_sistema.html', ultima=ultima,
+                           mancanti=mancanti, motivo=motivo, effetti=EFFETTI_TESTO)
+
+
+@admin_bp.route('/stato-sistema/esegui', methods=['POST'])
+@operazione_globale_required
+def stato_sistema_esegui():
+    """Esegue la diagnosi ora e ne salva l'esito. Nessuna mail."""
+    import stato_sistema as ss
+    db_path = current_app.config['DATABASE_PATH']
+    esito = ss.esegui_diagnosi(
+        db_path, current_app.config['APP_CONFIG'],
+        uploads_path=current_app.config['UPLOADS_PATH'],
+        backups_path=current_app.config['BACKUPS_PATH'], origine='manuale')
+    ss.salva_esito(ss.percorso_stato(db_path), esito)
+    log_attivita(g.user['id'], 'diagnosi', 'sistema', None,
+                 f"Diagnosi manuale: {esito['errori']} errori, {esito['avvisi']} avvisi",
+                 request.remote_addr, struttura_id=None)
+    flash(f"Diagnosi eseguita: {esito['errori']} errori, {esito['avvisi']} avvisi.",
+          'danger' if esito['errori'] else ('warning' if esito['avvisi'] else 'success'))
+    return redirect(url_for('admin.stato_sistema'))
+
+
+@admin_bp.route('/stato-sistema/riferimenti/riepilogo', methods=['POST'])
+@operazione_globale_required
+def riferimenti_riepilogo():
+    """Mostra esattamente che cosa verrebbe rimosso. Non scrive nulla."""
+    from allegati_mancanti import trova_mancanti
+    chiavi = [c for c in request.form.getlist('chiave') if c]
+    if not chiavi:
+        flash('Nessun riferimento selezionato.', 'warning')
+        return redirect(url_for('admin.stato_sistema'))
+    mancanti = trova_mancanti(get_db(), current_app.config['UPLOADS_PATH'])
+    motivo = _motivo_rifiuto_attuale(mancanti)
+    if motivo:
+        flash(motivo, 'danger')
+        return redirect(url_for('admin.stato_sistema'))
+    inviate = set(chiavi)
+    elenco = [m for m in mancanti if m.chiave in inviate]
+    scartate = len(inviate) - len(elenco)
+    if not elenco:
+        flash('Nessuno dei riferimenti selezionati risulta ancora mancante.', 'warning')
+        return redirect(url_for('admin.stato_sistema'))
+    return render_template('admin/riferimenti_riepilogo.html', elenco=elenco,
+                           scartate=scartate, effetti=EFFETTI_TESTO)
+
+
+@admin_bp.route('/stato-sistema/riferimenti/rimuovi', methods=['POST'])
+@operazione_globale_required
+def riferimenti_rimuovi():
+    """Rimuove i soli riferimenti mostrati nel riepilogo e ancora mancanti."""
+    from allegati_mancanti import rimuovi_riferimenti, RimozioneRifiutata
+    from models import transazione
+    chiavi = [c for c in request.form.getlist('chiave') if c]
+    if not chiavi:
+        flash('Nessun riferimento selezionato.', 'warning')
+        return redirect(url_for('admin.stato_sistema'))
+    try:
+        with transazione() as db:
+            esito = rimuovi_riferimenti(db, current_app.config['UPLOADS_PATH'], chiavi)
+            if esito.rimossi:
+                log_attivita(
+                    g.user['id'], 'rimozione_riferimenti_mancanti', 'allegati', None,
+                    '; '.join(f"{m.tabella}.{m.colonna}#{m.riga_id} {m.percorso}"
+                              for m in esito.rimossi),
+                    request.remote_addr, struttura_id=None)
+    except RimozioneRifiutata as e:
+        flash(str(e), 'danger')
+        return redirect(url_for('admin.stato_sistema'))
+    n = len(esito.rimossi)
+    testo = 'Rimosso 1 riferimento.' if n == 1 else f'Rimossi {n} riferimenti.'
+    if esito.ignorate:
+        testo += (f' {esito.ignorate} lasciati invariati perché non più '
+                  f'mancanti o cambiati.')
+    flash(testo, 'success' if n else 'warning')
+    return redirect(url_for('admin.stato_sistema'))
+
+
+# ============================================================================
 # LOG ATTIVITA
 # ============================================================================
 

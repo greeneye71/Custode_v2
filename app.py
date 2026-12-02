@@ -838,13 +838,23 @@ def create_app():
         if not resolved.startswith(os.path.realpath(uploads_path) + os.sep):
             _abort(403)
 
+        def _servi(nome):
+            # Dopo i controlli di accesso: un 404 prima del 403 rivelerebbe
+            # l'esistenza di file altrui.
+            if not os.path.isfile(resolved):
+                return render_template(
+                    'errors/error.html', code=404, title='File non disponibile',
+                    message="Il file non è più disponibile sul server. Se serve, "
+                            "chiedi all'amministratore di ripristinarlo da un backup."), 404
+            return send_from_directory(uploads_path, nome)
+
         ruolo = g.user.get('ruolo')
         if ruolo == 'superadmin':
-            return send_from_directory(uploads_path, filename)
+            return _servi(filename)
 
         # In modalita' single-struttura non esiste una dimensione tenant.
         if app.config.get('APP_CONFIG', {}).get('single_struttura', False):
-            return send_from_directory(uploads_path, filename)
+            return _servi(filename)
 
         user_struttura_id = getattr(g, 'struttura_id', None) or g.user.get('struttura_id')
 
@@ -853,7 +863,7 @@ def create_app():
         if m:
             if user_struttura_id != int(m.group(1)):
                 _abort(403)
-            return send_from_directory(uploads_path, filename)
+            return _servi(filename)
 
         # Nessun prefisso di struttura: il percorso da solo non dice a chi
         # appartiene il file. Fino alla 2.7.1 questi file venivano serviti a
@@ -864,7 +874,7 @@ def create_app():
             _abort(403)
         if user_struttura_id not in strutture_proprietarie_file(filename):
             _abort(403)
-        return send_from_directory(uploads_path, filename)
+        return _servi(filename)
 
     return app
 

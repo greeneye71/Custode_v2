@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Stato del sistema - {{ app_name }}{% endblock %}
+
+{% block content %}
+<div class="mb-4">
+    <h2 class="mb-1"><i class="bi bi-heart-pulse me-2"></i>Stato del sistema</h2>
+    <p class="text-muted mb-0">Esito dell'ultima diagnosi e allegati a cui il database fa riferimento ma che non sono più sul disco.</p>
+</div>
+
+<div class="card mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Ultima diagnosi</span>
+        <form method="POST" action="{{ url_for('admin.stato_sistema_esegui') }}" class="m-0">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-sm btn-outline-primary">
+                <i class="bi bi-play-circle me-1"></i>Esegui ora
+            </button>
+        </form>
+    </div>
+    <div class="card-body">
+        {% if not ultima %}
+        <p class="text-muted mb-0">Nessuna diagnosi ancora eseguita.</p>
+        {% else %}
+        <p class="small text-muted">
+            Eseguita il {{ ultima.eseguita_il }} ({{ ultima.origine }}):
+            {{ ultima.errori }} errori, {{ ultima.avvisi }} avvisi.
+        </p>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead><tr><th>Gravità</th><th>Controllo</th><th>Dettaglio</th><th>Rimedio</th></tr></thead>
+                <tbody>
+                {% for e in ultima.esiti %}
+                <tr>
+                    <td>
+                        {% if e.gravita == 'errore' %}<span class="badge bg-danger">Errore</span>
+                        {% elif e.gravita == 'avviso' %}<span class="badge bg-warning text-dark">Avviso</span>
+                        {% else %}<span class="badge bg-success">Ok</span>{% endif %}
+                    </td>
+                    <td>{{ e.titolo }}</td>
+                    <td class="small">{{ e.dettaglio }}</td>
+                    <td class="small"><code>{{ e.rimedio }}</code></td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </div>
+</div>
+
+<div class="card mb-4">
+    <div class="card-header">Riferimenti ad allegati mancanti</div>
+    <div class="card-body">
+        {% if not mancanti %}
+        <p class="text-muted mb-0">Nessun riferimento a file mancanti.</p>
+        {% else %}
+        <p class="small text-muted">
+            La rimozione non è mai automatica: il pulsante porta a un riepilogo di ciò che verrà tolto,
+            da confermare. I file su disco non vengono toccati.
+        </p>
+        {% if motivo %}
+        <div class="alert alert-warning">{{ motivo }}</div>
+        {% endif %}
+        <form method="POST" action="{{ url_for('admin.riferimenti_riepilogo') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="table-responsive">
+                <table class="table table-sm align-middle">
+                    <thead><tr><th>Struttura</th><th>Tabella</th><th>Scheda</th><th>Percorso</th><th>Effetto</th></tr></thead>
+                    <tbody>
+                    {% for m in mancanti %}
+                    <tr>
+                        <td>{{ m.struttura_nome or '-' }}</td>
+                        <td>{{ m.tabella }}.{{ m.colonna }}</td>
+                        <td>{{ m.scheda }}</td>
+                        <td class="small"><code>{{ m.percorso }}</code></td>
+                        <td class="small">{{ effetti[m.effetto] }}{% if not motivo %}<input type="hidden" name="chiave" value="{{ m.chiave }}">{% endif %}</td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% if not motivo %}
+            <button type="submit" class="btn btn-danger">
+                <i class="bi bi-trash me-1"></i>Rimuovi riferimenti
+            </button>
+            {% endif %}
+        </form>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}
