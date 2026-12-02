@@ -32,6 +32,66 @@ Versioning basato su [Semantic Versioning](https://semver.org/lang/it/).
 
 ---
 
+## [2.9.1] - 2026-12-02
+
+Robustezza delle chiamate IA, provider principale per chi paga e catalogo dei
+modelli. La migrazione e' automatica all'avvio (schema 291): la procedura di
+aggiornamento non cambia.
+
+### Attenzione all'aggiornamento
+
+- **Posta arretrata.** L'analisi delle email ora gira anche per le strutture
+  con Gemini, OpenAI o un server locale (prima solo con una chiave Anthropic),
+  e il controllo posta dello scheduler non fallisce piu' con "Working outside
+  of application context" (errore gia' presente in 2.9.0, che a ogni giro
+  impediva di leggere la casella). Dopo l'aggiornamento il primo passaggio
+  elabora tutta la posta NON LETTA (UNSEEN) accumulata: con i provider cloud
+  ogni messaggio e' una chiamata a pagamento. Prima di riavviare, leggere o
+  archiviare la posta che non deve essere analizzata.
+- **Dipendenza rimossa.** L'SDK `anthropic` non serve piu': tutte le chiamate
+  ai provider passano da `httpx`. Il file di lock e' rigenerato e le
+  dipendenze transitive sono scomparse; reinstallare con `pip install -r`.
+- **Configurazione globale.** Salvare il modulo della configurazione globale
+  salva ora anche provider e modelli IA (prima restavano com'erano).
+- **Modelli predefiniti.** Import `claude-sonnet-5-5`, email `claude-haiku-5-5`;
+  README e DOCUMENTAZIONE aggiornati.
+
+### Robustezza
+
+- Una sola funzione di chiamata (`_chiama_ia`) per tutti i provider, con
+  nuovo tentativo, timeout di 180 s (cloud) e 300 s (locale) e un secondo
+  tentativo su `ReadTimeout`.
+- La configurazione IA si risolve una volta per analisi; il testo troppo
+  lungo non viene piu' troncato in silenzio; gli errori di lettura dei PDF
+  risalgono fino all'utente.
+- Capacita' dei modelli: i PDF scansionati vengono letti con Gemini e OpenAI,
+  e un modello solo testo avverte che non li leggera'.
+
+### Provider principale
+
+- Una struttura puo' usare il provider principale di sistema; l'interruttore
+  `ia_principale_consentita` e' per struttura e lo cambia solo il superadmin.
+- Registro `uso_ia_principale` (schema 291), con vista in amministrazione,
+  filtri e totali. Le righe sono cancellate in CASCADE insieme alla loro
+  struttura.
+
+### Catalogo modelli
+
+- Elenco dei modelli per Anthropic, Gemini e OpenAI salvato nella
+  configurazione di sistema (`catalogo_modelli_*`), con "Aggiorna elenco"
+  senza reinserire la chiave. Non c'e' catalogo per i provider locali.
+- Il menu mostra la capacita' di ogni modello e conserva il valore attuale
+  anche se fuori catalogo; le strutture possono salvare i propri modelli
+  senza rifare il test.
+
+### Correzioni
+
+- Monitor email: funziona con qualunque provider configurato, non solo
+  Anthropic (vedi sopra per l'effetto sull'arretrato).
+- Scheduler: il controllo posta gira dentro il contesto applicativo.
+
+---
+
 ## [2.9.0] - 2026-11-15
 
 Installazione in container. Su Fedora MedInventory può girare in un pod Podman

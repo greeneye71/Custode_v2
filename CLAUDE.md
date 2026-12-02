@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**MedInventory v2.9.0** (Custode_v2) — Italian-language web application for managing medical devices (*apparecchi elettromedicali*) in healthcare facilities. Multi-tenant: one deployment hosts several *strutture* (facilities), each with its own divisions, users, data and AI configuration. Built for Windows LAN deployment by Studio Bergamaschi.
+**MedInventory v2.9.1** (Custode_v2) — Italian-language web application for managing medical devices (*apparecchi elettromedicali*) in healthcare facilities. Multi-tenant: one deployment hosts several *strutture* (facilities), each with its own divisions, users, data and AI configuration. Built for Windows LAN deployment by Studio Bergamaschi.
 
 **Stack:** Flask 3.x + SQLite3 + HTMX + Bootstrap 5 + AI (Anthropic Claude / Google Gemini / OpenAI / Ollama / LM Studio)
 
@@ -124,6 +124,8 @@ facility to the defaults of the day it was created. `ai_local_url_allowlist` is
 deliberately *not* in that map — it is system policy, and a facility admin must
 not be able to widen it.
 
+**Principal provider and model catalogue (2.9.1).** `strutture.ia_principale_consentita` (default 1) is a per-struttura switch that only a superadmin can change: it allows the facility to use the system-wide principal provider, whose calls are logged in `uso_ia_principale`. Like `ai_local_url_allowlist` it is not in the `ai_chiavi.py` map. The model catalogue lives in the global config only (`catalogo_modelli_anthropic|gemini|openai`, in `LOCAL_CONFIG_KEYS`, refreshed from the provider's API by "Aggiorna elenco"); local providers have none, and a facility never writes it.
+
 ## Architecture
 
 ### Flask Application Factory
@@ -146,7 +148,8 @@ not be able to widen it.
 ### Services
 | File | Responsibility |
 |------|---------------|
-| `ai_service.py` | AI provider abstraction: text extraction + structured JSON parsing, per-struttura config resolution |
+| `ai_service.py` | AI provider abstraction: text extraction + structured JSON parsing, per-struttura config resolution. Every provider call goes through the single core `_chiama_ia` over `httpx` (retry, timeouts, no SDK: the `anthropic` package is gone). Also the model-capability map (`capacita_modello`: reads PDF / text only, decides whether a scanned PDF can be sent) and the model catalogue helpers (`leggi_catalogo`, `cataloghi_per_pagina`) |
+| `schema_ia.py` | DDL of `uso_ia_principale` and `strutture.ia_principale_consentita`; Flask-free like `schema_impianti.py`, shared by `models.apply_schema_updates()` and `migrate.py` |
 | `email_monitor.py` | IMAP polling, PDF extraction, AI parsing of maintenance reports |
 | `scheduler.py` | Background daemon: email checks, session cleanup, auto-backups, deadline digests, scheduled PDF reports |
 | `backup_service.py` | SQLite backup/restore lifecycle |
@@ -172,7 +175,7 @@ not be able to widen it.
 ### Database
 SQLite with WAL mode and foreign keys enabled. Schema in `schema.sql`; seed data in `seed.py`. `models.apply_schema_updates()` applies idempotent incremental migrations at every startup — put new schema changes there, not only in standalone `migrate_*.py` scripts. The declared schema version (`PRAGMA user_version`, `major*100 + minor*10 + patch`) is raised there too — upward only, and only once the tables of that release actually exist. The impianti DDL lives in `schema_impianti.py`, imported by both `models.apply_schema_updates()` and `migrate.py`; that module must stay Flask-free, which is what keeps `migrate.py --db` able to point at another installation.
 
-Key tables: `strutture`, `strutture_config`, `api_tokens`, `divisioni`, `utenti`, `utenti_divisioni`, `tecnici_strutture`, `sessioni`, `login_attempts`, `apparecchi`, `accessori`, `manutenzioni`, `verifiche`, `documenti`, `import_history`, `import_preview`, `email_config`, `log_attivita`, plus the impianti side: `manutentori`, `impianti`, `impianti_componenti`, `impianti_documenti`, `impianti_scadenze`, `impianti_interventi`, `impianti_avvisi_inviati`. The view `prossime_scadenze` merges maintenance and electrical-check deadlines, keeping only the latest record per (apparecchio, tipo), with a 5-priority classification (scaduto / urgente / attenzione / avviso / ok). The view `prossime_scadenze_impianti` does the same for impianti — one row per active `impianti_scadenze` of a non-dismissed impianto, with the same 5 priorities — and `/scadenzario` merges the two behind the `origine` filter (tutto / apparecchi / impianti).
+Key tables: `strutture`, `strutture_config`, `api_tokens`, `divisioni`, `utenti`, `utenti_divisioni`, `tecnici_strutture`, `sessioni`, `login_attempts`, `apparecchi`, `accessori`, `manutenzioni`, `verifiche`, `documenti`, `import_history`, `import_preview`, `email_config`, `log_attivita`, plus the impianti side: `manutentori`, `impianti`, `impianti_componenti`, `impianti_documenti`, `impianti_scadenze`, `impianti_interventi`, `impianti_avvisi_inviati`, and `uso_ia_principale` (one row per AI call paid by the principal provider; deleted in CASCADE with its struttura; schema 291). The view `prossime_scadenze` merges maintenance and electrical-check deadlines, keeping only the latest record per (apparecchio, tipo), with a 5-priority classification (scaduto / urgente / attenzione / avviso / ok). The view `prossime_scadenze_impianti` does the same for impianti — one row per active `impianti_scadenze` of a non-dismissed impianto, with the same 5 priorities — and `/scadenzario` merges the two behind the `origine` filter (tutto / apparecchi / impianti).
 
 `import_history.struttura_id` is the authoritative tenant column for imports — `divisione_id` is NULL for email imports and must not be used for isolation.
 

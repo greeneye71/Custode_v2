@@ -93,8 +93,8 @@ Creare `config.local.json` copiando `config.local.example.json` e personalizzand
 | `backup_retention` | integer | `4` | Numero di backup automatici da conservare |
 | `ai_provider` | string | `"anthropic"` | Provider AI: `anthropic`, `ollama`, `lmstudio`, `openai_compatible` |
 | `anthropic_api_key` | string | `""` | Chiave API Anthropic (obbligatoria se `ai_provider=anthropic`) |
-| `ai_import_model` | string | `"claude-sonnet-4-6"` | Modello AI per import documenti |
-| `ai_email_model` | string | `"claude-haiku-4-5-20251001"` | Modello AI per parsing email/manutenzioni |
+| `ai_import_model` | string | `"claude-sonnet-5-5"` | Modello AI per import documenti |
+| `ai_email_model` | string | `"claude-haiku-5-5"` | Modello AI per parsing email/manutenzioni |
 | `ai_verifiche_model` | string | `"claude-haiku-4-5-20251001"` | Modello AI per import verifiche elettriche |
 | `ai_local_base_url` | string | `""` | URL base del server AI locale (Ollama/LM Studio) |
 | `ai_local_model` | string | `""` | Nome del modello locale |

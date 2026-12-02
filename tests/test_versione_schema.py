@@ -58,3 +58,9 @@ def test_il_controllo_e_nell_elenco_eseguito():
 def test_esegui_non_esplode_con_qualsiasi_versione(user_version):
     esiti = diagnosi.esegui(None, {}, fotografia(user_version))
     assert all(e.gravita in ('errore', 'avviso') for e in esiti)
+
+
+def test_versione_2_9_1():
+    import json
+    with open('config.example.json', encoding='utf-8') as f:
+        assert json.load(f)['version'] == '2.9.1'

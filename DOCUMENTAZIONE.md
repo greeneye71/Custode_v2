@@ -377,8 +377,8 @@ La configurazione dell'applicazione è memorizzata nel file `config.json`, creat
 | `backup_retention` | 4 | Numero di backup da conservare |
 | `archivio_retention` | 2 | Numero di archivi di ripristino completo da conservare |
 | `anthropic_api_key` | *(vuoto)* | Chiave API Anthropic per Claude |
-| `ai_import_model` | claude-sonnet-4-20250514 | Modello AI per import inventario |
-| `ai_email_model` | claude-haiku-4-5-20251001 | Modello AI per parsing email |
+| `ai_import_model` | claude-sonnet-5-5 | Modello AI per import inventario |
+| `ai_email_model` | claude-haiku-5-5 | Modello AI per parsing email |
 | `email_check_interval_minutes` | 15 | Intervallo controllo email IMAP (minuti) |
 
 ### Chiavi segrete
@@ -1537,5 +1537,5 @@ venv\Scripts\python seed.py
 
 ---
 
-*Documentazione MedInventory v2.9.0*
+*Documentazione MedInventory v2.9.1*
 *Studio Bergamaschi*
