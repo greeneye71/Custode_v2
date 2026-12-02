@@ -90,7 +90,7 @@ LOCAL_CONFIG_KEYS = frozenset({
     'import_max_analisi', 'import_max_analisi_struttura',
     'email_check_interval_minutes',
     'imap_enabled', 'imap_account', 'imap_password', 'imap_server', 'imap_port', 'imap_ssl',
-    'alert_email_enabled', 'alert_email_to',
+    'alert_email_enabled', 'alert_email_to', 'email_import_notifiche',
     'smtp_host', 'smtp_port', 'smtp_user', 'smtp_password', 'smtp_use_tls',
     'single_struttura', 'force_https', 'cloudflare_mode', 'behind_proxy',
 })

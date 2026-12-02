@@ -46,6 +46,7 @@
 
   "alert_email_enabled": false,
   "alert_email_to": "",
+  "email_import_notifiche": "",
   "smtp_host": "",
   "smtp_port": 587,
   "smtp_user": "",

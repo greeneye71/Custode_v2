@@ -248,6 +248,13 @@
                                    value="{{ config.alert_email_to or '' }}"
                                    placeholder="responsabile@struttura.it">
                         </div>
+                        <div class="col-md-6">
+                            <label class="form-label">Indirizzo aggiuntivo per i riepiloghi degli import via email</label>
+                            <input type="email" class="form-control" name="email_import_notifiche"
+                                   value="{{ config.email_import_notifiche or '' }}"
+                                   placeholder="ufficio@azienda.it">
+                            <div class="form-text">Si aggiunge ai superadmin.</div>
+                        </div>
                         <div class="col-md-4">
                             <label class="form-label">Server SMTP</label>
                             <input type="text" class="form-control" name="smtp_host"

@@ -787,6 +787,7 @@ def configurazione():
         # Alert email / SMTP
         config['alert_email_enabled'] = bool(request.form.get('alert_email_enabled'))
         config['alert_email_to'] = request.form.get('alert_email_to', '').strip()
+        config['email_import_notifiche'] = request.form.get('email_import_notifiche', '').strip()
         config['smtp_host'] = request.form.get('smtp_host', '').strip()
         smtp_port = request.form.get('smtp_port', '587').strip()
         try:
@@ -818,7 +819,8 @@ def configurazione():
         # all'avvio: provider e modelli di sistema devono arrivarci subito.
         _aggiorna_config_in_memoria(config, ('default_ai_provider',
                                              'default_ai_import_model',
-                                             'default_ai_email_model'))
+                                             'default_ai_email_model',
+                                             'email_import_notifiche'))
 
         # Operazione globale (@operazione_globale_required): non appartiene
         # a nessuna struttura, nemmeno a quella eventualmente impersonata.
