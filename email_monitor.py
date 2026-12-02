@@ -273,12 +273,13 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
             uso = ai_service.UsoIA()
 
             capacita, modello_pdf = ai_service.LEGGE_PDF, None
+            avviso_modello = None
             if scanned_pdf:
                 logger.info(f"PDF scansionato rilevato: {att['filename']} - analisi diretta del PDF")
                 capacita, modello_pdf = ai_service.capacita_pdf(cfg_ia, ai_model)
                 if capacita == ai_service.NON_VERIFICATO:
-                    logger.warning('%s: %s', att['filename'],
-                                   ai_service.avviso_pdf_non_verificato(modello_pdf))
+                    avviso_modello = ai_service.avviso_pdf_non_verificato(modello_pdf)
+                    logger.warning('%s: %s', att['filename'], avviso_modello)
 
             # Classifica tipo documento. Un modello "solo testo" non legge un
             # PDF scansionato: nessuna chiamata, il documento va in coda.
@@ -510,7 +511,8 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
                 ai_response=ai_response,
                 parsed_data=parsed_data_str,
                 apparecchio_id=apparecchio_id,
-                errori=None if completato else errore_coda,
+                errori=_errori_con_avviso(None if completato else errore_coda,
+                                          avviso_modello),
                 totale_righe=totale,
                 righe_importate=righe_imp,
                 struttura_id=struttura_id,
@@ -629,6 +631,13 @@ def _riga_preview(dati, apparecchio_id, importata, nota=None):
         'stato': 'imported' if importata else 'pending',
         'nota': nota
     }
+
+
+def _errori_con_avviso(errore_coda, avviso):
+    """Unisce il motivo della coda e l'avviso sul modello non verificato."""
+    if errore_coda and avviso:
+        return f'{errore_coda}; {avviso}'
+    return errore_coda or avviso or None
 
 
 def _save_email_import(db_path, divisione_id, filename, filepath, email_from, email_subject,

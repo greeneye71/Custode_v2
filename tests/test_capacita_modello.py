@@ -316,6 +316,36 @@ def test_email_scansionato_non_verificato_avvisa(app, scenario, ia, pdf_scansion
     assert 'non verificato' in caplog.text
 
 
+def test_email_non_verificato_in_errori_dettaglio(app, scenario, ia, pdf_scansionato):
+    rec = _email(app, scenario, _byte(pdf_scansionato), CFG_NUOVO)
+    assert rec['tipo_import'] == 'verifica_elettrica'
+    assert 'non verificato' in rec['errori_dettaglio']
+    assert 'o9-nuovo' in rec['errori_dettaglio']
+
+
+def test_email_non_verificato_si_aggiunge_al_motivo_della_coda(app, scenario, ia,
+                                                               pdf_scansionato, monkeypatch):
+    monkeypatch.setattr(ai_service, 'classify_email_document_type_from_pdf_document',
+                        lambda *a, **k: 'da_classificare')
+    rec = _email(app, scenario, _byte(pdf_scansionato), CFG_NUOVO)
+    assert rec['stato'] == 'pending'
+    assert 'Tipo di documento non riconosciuto' in rec['errori_dettaglio']
+    assert 'non verificato' in rec['errori_dettaglio']
+
+
+def test_email_legge_pdf_senza_avviso_in_errori_dettaglio(app, scenario, ia, pdf_scansionato):
+    rec = _email(app, scenario, _byte(pdf_scansionato), CFG_GEMINI)
+    assert 'non verificato' not in (rec['errori_dettaglio'] or '')
+
+
+def test_errori_con_avviso():
+    import email_monitor
+    assert email_monitor._errori_con_avviso(None, None) is None
+    assert email_monitor._errori_con_avviso('coda', None) == 'coda'
+    assert email_monitor._errori_con_avviso(None, 'avviso') == 'avviso'
+    assert email_monitor._errori_con_avviso('coda', 'avviso') == 'coda; avviso'
+
+
 def test_email_illeggibile_cloud_via_nativa(app, scenario, ia, caplog):
     rec = _email(app, scenario, b'%PDF-1.4 rotto', CFG_BASE)
     assert rec['stato'] != 'failed'
