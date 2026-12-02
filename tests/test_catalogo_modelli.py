@@ -6,6 +6,7 @@ Il catalogo e' configurazione di sistema: lo scrive solo la rotta globale e
 solo per i provider cloud. Il refresh lato struttura restituisce l'elenco
 fresco ma non lo salva mai.
 """
+import copy
 import datetime
 
 import pytest
@@ -307,6 +308,8 @@ def test_fetcher_filtrano_non_chat_gemini(client_finto):
         modello('imagen-3.0-generate-002'),
         modello('aqa'),
         modello('gemini-2.5-flash-preview-tts'),
+        modello('gemini-2.5-flash-image'),
+        modello('gemini-2.0-flash-preview-image-generation'),
         modello('gemini-2.5-flash'),
         modello('gemini-2.5-pro'),
     ]}
@@ -446,3 +449,213 @@ def test_config_struttura_modello_negato_su_altra_struttura(app, client, scenari
         'azione': 'modelli', 'ai_import_model': 'gemini-2.5-pro'})
     with app.app_context():
         assert not get_struttura_config_all(scenario['b']).get('ai_import_model')
+
+
+# ---------------------------------------------------------------------------
+# Revisione 2.9.1
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def disco_separato(app, scenario, monkeypatch):
+    """F1: load_config()/save_config() su un "disco" distinto da APP_CONFIG.
+    conftest li fa coincidere, e cosi' nascondeva che le rotte globali
+    scrivevano solo su disco e l'app in esecuzione non lo vedeva."""
+    disco = copy.deepcopy(app.config['APP_CONFIG'])
+    monkeypatch.setattr(modulo_app, 'load_config', lambda: copy.deepcopy(disco))
+
+    def salva(config):
+        disco.clear()
+        disco.update(copy.deepcopy(config))
+    monkeypatch.setattr(modulo_app, 'save_config', salva)
+    return disco
+
+
+def test_catalogo_aggiornato_visibile_subito_alle_strutture(app, client, scenario,
+                                                           disco_separato, monkeypatch):
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models',
+                        lambda k: (['gemini-2.5-flash', 'gemini-9-nuovissimo'], True))
+    for config in (scenario['config'], disco_separato):
+        config['default_ai_provider'] = 'gemini'
+        config['default_gemini_api_key'] = 'g-sys'
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione/aggiorna-modelli', data={'provider': 'gemini'})
+    assert r.json['salvato'] is True
+    assert app.config['APP_CONFIG']['catalogo_modelli_gemini']['modelli'] == \
+        ['gemini-2.5-flash', 'gemini-9-nuovissimo']
+    client.get('/logout')
+    entra(client, 'admin@a.it')
+    testo = client.get(f"/strutture/{scenario['a']}/config").get_data(as_text=True)
+    assert 'value="gemini-9-nuovissimo"' in testo
+
+
+def test_configurazione_globale_ia_visibile_subito(app, client, scenario, disco_separato):
+    app.config['APP_CONFIG']['default_ai_email_model'] = 'claude-haiku-5-5'
+    disco_separato['default_ai_email_model'] = 'claude-haiku-5-5'
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione', data={
+        'app_name': 'MedInventory', 'organization': 'X',
+        'default_ai_provider': 'openai',
+        'default_ai_import_model': 'gpt-4.1',
+        'default_ai_email_model': '',
+    })
+    assert r.status_code == 302
+    vivo = app.config['APP_CONFIG']
+    assert vivo['default_ai_provider'] == 'openai'
+    assert vivo['default_ai_import_model'] == 'gpt-4.1'
+    assert 'default_ai_email_model' not in vivo
+    assert disco_separato['default_ai_provider'] == 'openai'
+
+
+# F2: famiglia del modello coerente col provider --------------------------
+
+@pytest.mark.parametrize('provider, modello, atteso', [
+    ('anthropic', 'claude-sonnet-5-5', True), ('anthropic', 'gemini-2.5-pro', False),
+    ('gemini', 'gemini-2.5-pro', True), ('gemini', 'claude-haiku-5-5', False),
+    ('openai', 'gpt-4.1', True), ('openai', 'o3-mini', True), ('openai', 'o1', True),
+    ('openai', 'claude-sonnet-5-5', False), ('openai', 'omni-x', False),
+    ('ollama', 'claude-sonnet-5-5', True), ('lmstudio', 'qualsiasi', True),
+    ('gemini', '', True), ('openai', None, True),
+])
+def test_modello_compatibile(provider, modello, atteso):
+    import ai_chiavi
+    assert ai_chiavi.modello_compatibile(provider, modello) is atteso
+
+
+def test_configurazione_globale_rifiuta_modello_di_altro_provider(app, client, scenario):
+    scenario['config']['default_ai_provider'] = 'anthropic'
+    scenario['config']['default_ai_import_model'] = 'claude-sonnet-5-5'
+    nome_prima = scenario['config'].get('app_name')
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione', data={
+        'app_name': 'Cambiato', 'organization': 'X',
+        'default_ai_provider': 'gemini',
+        'default_ai_import_model': 'claude-sonnet-5-5',
+        'default_ai_email_model': '',
+    }, follow_redirects=True)
+    assert 'non è un modello' in r.get_data(as_text=True)
+    assert scenario['salvataggi'] == []
+    assert scenario['config']['default_ai_provider'] == 'anthropic'
+    assert scenario['config'].get('app_name') == nome_prima
+
+
+def test_config_struttura_rifiuta_modello_di_altro_provider(app, client, scenario):
+    from models import get_struttura_config_all
+    scenario['config']['default_ai_provider'] = 'anthropic'
+    entra(client, 'admin@a.it')
+    r = client.post(f"/strutture/{scenario['a']}/config", data={
+        'azione': 'modelli', 'ai_provider': 'openai',
+        'ai_import_model': 'gemini-2.5-pro', 'ai_email_model': ''},
+        follow_redirects=True)
+    assert 'non è un modello' in r.get_data(as_text=True)
+    with app.app_context():
+        cfg = get_struttura_config_all(scenario['a'])
+    assert not cfg.get('ai_provider') and not cfg.get('ai_import_model')
+
+
+def test_config_struttura_opzione_ereditata_solo_col_provider_globale(app, client, scenario):
+    from models import set_struttura_config
+    scenario['config']['default_ai_provider'] = 'anthropic'
+    scenario['config']['default_ai_import_model'] = 'claude-sonnet-5-5'
+    with app.app_context():
+        set_struttura_config(scenario['a'], 'ai_provider', 'gemini')
+    entra(client, 'admin@a.it')
+    testo = client.get(f"/strutture/{scenario['a']}/config").get_data(as_text=True)
+    assert 'claude-sonnet-5-5 — dalla configurazione di sistema' not in testo
+    # il JS sa qual e' il provider di sistema e con quale e' stata caricata la pagina
+    assert 'var PROVIDER_SISTEMA = "anthropic"' in testo
+    assert 'var PROVIDER_INIZIALE = "gemini"' in testo
+
+
+def test_configurazione_globale_js_conosce_il_provider_iniziale(client, scenario):
+    scenario['config']['default_ai_provider'] = 'gemini'
+    entra(client, 'super@x.it')
+    testo = client.get('/admin/configurazione').get_data(as_text=True)
+    assert 'var PROVIDER_INIZIALE_DEFAULT = "gemini"' in testo
+
+
+# F3: override uguale al globale = nessuna riga ----------------------------
+
+def _righe_ai(app, sid):
+    from models import get_struttura_config_all
+    with app.app_context():
+        cfg = get_struttura_config_all(sid)
+    return {k: v for k, v in cfg.items() if k in ('ai_provider', 'ai_import_model',
+                                                   'ai_email_model', 'ai_local_model')}
+
+
+def test_override_provider_uguale_al_globale_cancellato(app, client, scenario):
+    from models import set_struttura_config
+    scenario['config']['default_ai_provider'] = 'gemini'
+    with app.app_context():
+        set_struttura_config(scenario['a'], 'ai_provider', 'openai')
+    entra(client, 'admin@a.it')
+    client.post(f"/strutture/{scenario['a']}/config", data={
+        'azione': 'modelli', 'ai_provider': 'gemini'})
+    assert 'ai_provider' not in _righe_ai(app, scenario['a'])
+
+
+def test_override_provider_diverso_salvato(app, client, scenario):
+    scenario['config']['default_ai_provider'] = 'gemini'
+    entra(client, 'admin@a.it')
+    client.post(f"/strutture/{scenario['a']}/config", data={
+        'azione': 'modelli', 'ai_provider': 'openai'})
+    assert _righe_ai(app, scenario['a']).get('ai_provider') == 'openai'
+
+
+def test_override_modello_uguale_diverso_vuoto(app, client, scenario):
+    from models import set_struttura_config
+    scenario['config']['default_ai_provider'] = 'gemini'
+    scenario['config']['default_ai_import_model'] = 'gemini-2.5-flash'
+    with app.app_context():
+        set_struttura_config(scenario['a'], 'ai_email_model', 'gemini-2.5-pro')
+    entra(client, 'admin@a.it')
+    client.post(f"/strutture/{scenario['a']}/config", data={
+        'azione': 'modelli', 'ai_provider': 'gemini',
+        'ai_import_model': 'gemini-2.5-flash',   # uguale al globale: nessuna riga
+        'ai_email_model': ''})                    # vuoto: riga cancellata
+    assert _righe_ai(app, scenario['a']) == {}
+    client.post(f"/strutture/{scenario['a']}/config", data={
+        'azione': 'modelli', 'ai_provider': 'gemini',
+        'ai_import_model': 'gemini-2.5-pro', 'ai_email_model': ''})
+    assert _righe_ai(app, scenario['a']) == {'ai_import_model': 'gemini-2.5-pro'}
+
+
+def test_test_ai_non_congela_il_provider_globale(app, client, scenario, monkeypatch):
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models',
+                        lambda k: (['gemini-2.5-flash'], True))
+    scenario['config']['default_ai_provider'] = 'gemini'
+    scenario['config']['default_ai_import_model'] = 'gemini-2.5-flash'
+    scenario['config']['default_gemini_api_key'] = 'g-sys'
+    entra(client, 'admin@a.it')
+    client.post(f"/strutture/{scenario['a']}/config/test-ai", json={
+        'provider': 'gemini', 'ai_import_model': 'gemini-2.5-flash', 'ai_email_model': ''})
+    assert _righe_ai(app, scenario['a']) == {}
+    client.post(f"/strutture/{scenario['a']}/config/test-ai", json={
+        'provider': 'openai', 'ai_import_model': 'gpt-4.1'})
+    assert _righe_ai(app, scenario['a']) == {'ai_provider': 'openai',
+                                             'ai_import_model': 'gpt-4.1'}
+
+
+# F4: l'override di modello si puo' togliere dal menu -----------------------
+
+def test_menu_struttura_con_override_offre_il_valore_di_sistema(app, client, scenario):
+    from models import set_struttura_config
+    scenario['config']['default_ai_provider'] = 'gemini'
+    scenario['config']['default_ai_import_model'] = 'gemini-2.5-flash'
+    with app.app_context():
+        set_struttura_config(scenario['a'], 'ai_import_model', 'gemini-2.5-pro')
+    entra(client, 'admin@a.it')
+    testo = client.get(f"/strutture/{scenario['a']}/config").get_data(as_text=True)
+    inizio = testo.index('id="ai_import_model"')
+    menu = testo[inizio:testo.index('</select>', inizio)]
+    assert 'value="" data-ereditato="1"' in menu
+    assert 'gemini-2.5-flash — dalla configurazione di sistema' in menu
+    # l'opzione ereditata c'e' ma non e' selezionata: l'override resta scelto
+    i = menu.index('<option value="" data-ereditato')
+    assert 'selected' not in menu[i:menu.index('>', i)]
+    i = menu.index('<option value="gemini-2.5-pro"')
+    assert 'selected' in menu[i:menu.index('>', i)]
+    # sceglierla e salvare toglie l'override
+    client.post(f"/strutture/{scenario['a']}/config", data={
+        'azione': 'modelli', 'ai_provider': 'gemini', 'ai_import_model': ''})
+    assert 'ai_import_model' not in _righe_ai(app, scenario['a'])

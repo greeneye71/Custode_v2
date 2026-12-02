@@ -5,6 +5,11 @@
 {% from 'partials/modelli_ia.html' import select_modello, data_catalogo, script_modelli %}
 {% set provider_corrente = cfg_ai.get('ai_provider') or 'anthropic' %}
 {% set catalogo_corrente = cataloghi.get(provider_corrente, {'modelli': [], 'aggiornato_il': None}) %}
+{# L'opzione "dalla configurazione di sistema" c'e' sempre, anche con un
+   override, cosi' l'override si puo' togliere; ma solo se il provider e'
+   quello di sistema: altrimenti si erediterebbe un modello di un'altra
+   famiglia. #}
+{% set provider_di_sistema = provider_corrente == cfg_ai_sistema.ai_provider %}
 <div class="page-header d-flex justify-content-between align-items-center">
   <h2>
     <i class="bi bi-gear me-2"></i>Configurazione — {{ struttura.nome }}
@@ -119,14 +124,14 @@
             {{ select_modello('ai_import_model', 'ai_import_model', 'Modello Import Inventario',
                               cfg.get('ai_import_model'), provider_corrente, catalogo_corrente,
                               capacita_modello, form_id='formModelliStruttura',
-                              ereditato=cfg_ai.get('ai_import_model') if 'ai_import_model' in cfg_ai_ereditate else None) }}
+                              ereditato=cfg_ai_sistema.ai_import_model if provider_di_sistema else None) }}
           </div>
 
           <div class="col-md-6">
             {{ select_modello('ai_email_model', 'ai_email_model', 'Modello Email e Verifiche',
                               cfg.get('ai_email_model'), provider_corrente, catalogo_corrente,
                               capacita_modello, form_id='formModelliStruttura',
-                              ereditato=cfg_ai.get('ai_email_model') if 'ai_email_model' in cfg_ai_ereditate else None) }}
+                              ereditato=cfg_ai_sistema.ai_email_model if provider_di_sistema else None) }}
           </div>
 
           <div class="col-12" id="struttura_catalogo_wrap">
@@ -300,12 +305,54 @@ var _aggiornaUrl = "{{ url_for('strutture.aggiorna_modelli_struttura', struttura
 var CATALOGHI = {{ cataloghi | tojson }};
 var _campiChiave = {anthropic: 'ai_api_key', gemini: 'ai_gemini_key', openai: 'ai_openai_key'};
 
+var PROVIDER_SISTEMA = {{ cfg_ai_sistema.ai_provider | tojson }};
+var PROVIDER_INIZIALE = {{ provider_corrente | tojson }};
+var MODELLI_SISTEMA = {
+    ai_import_model: {{ cfg_ai_sistema.ai_import_model | tojson }},
+    ai_email_model: {{ cfg_ai_sistema.ai_email_model | tojson }}
+};
+var _modelliIniziali = {};
+['ai_import_model', 'ai_email_model'].forEach(function (id) {
+    var select = document.getElementById(id);
+    if (select) _modelliIniziali[id] = select.value;
+});
+
+// L'opzione "dalla configurazione di sistema" c'e' solo quando il provider
+// scelto e' quello di sistema: con un altro provider si erediterebbe un
+// modello di un'altra famiglia.
+function opzioneEreditata(select, p) {
+    var opt = select.querySelector('option[data-ereditato]');
+    if (p !== PROVIDER_SISTEMA) {
+        if (opt) opt.remove();
+        return;
+    }
+    var modello = MODELLI_SISTEMA[select.id];
+    if (opt || !modello) return;
+    var cap = '';
+    ((CATALOGHI[p] || {}).modelli || []).forEach(function (m) {
+        if (m.id === modello) cap = m.capacita || '';
+    });
+    opt = document.createElement('option');
+    opt.value = '';
+    opt.setAttribute('data-ereditato', '1');
+    if (cap) opt.setAttribute('data-capacita', cap);
+    opt.textContent = modello + ' — dalla configurazione di sistema';
+    select.insertBefore(opt, select.firstChild);
+}
+
 function cambioProviderStruttura() {
     toggleStrutturaAIFields();
     var p = document.getElementById('struttura_ai_provider').value;
     var catalogo = CATALOGHI[p] || {modelli: [], aggiornato_il: null};
-    riempiMenuModello(document.getElementById('ai_import_model'), catalogo.modelli);
-    riempiMenuModello(document.getElementById('ai_email_model'), catalogo.modelli);
+    ['ai_import_model', 'ai_email_model'].forEach(function (id) {
+        var select = document.getElementById(id);
+        opzioneEreditata(select, p);
+        // Cambiando provider il modello di prima non vale piu': il menu si
+        // riempie senza "(attuale)". Tornando al provider iniziale torna
+        // anche la scelta iniziale.
+        riempiMenuModello(select, catalogo.modelli,
+                          p === PROVIDER_INIZIALE ? _modelliIniziali[id] : '');
+    });
     document.getElementById('struttura_catalogo_data').textContent = CATALOGHI[p] ? testoAggiornato(catalogo) : '';
 }
 

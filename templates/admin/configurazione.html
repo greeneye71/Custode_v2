@@ -431,12 +431,24 @@ var _defAggiornaUrl = "{{ url_for('admin.aggiorna_modelli') }}";
 var CATALOGHI_DEFAULT = {{ cataloghi | tojson }};
 var _campiChiaveDefault = {anthropic: 'def_api_key', gemini: 'def_gemini_api_key', openai: 'def_openai_api_key'};
 
+var PROVIDER_INIZIALE_DEFAULT = {{ provider_corrente | tojson }};
+var _modelliInizialiDefault = {};
+['def_import_model', 'def_email_model'].forEach(function (id) {
+    var select = document.getElementById(id);
+    if (select) _modelliInizialiDefault[id] = select.value;
+});
+
 function cambioProviderDefault() {
     toggleDefaultAIFields();
     var p = document.getElementById('default_ai_provider').value;
     var catalogo = CATALOGHI_DEFAULT[p] || {modelli: [], aggiornato_il: null};
-    riempiMenuModello(document.getElementById('def_import_model'), catalogo.modelli);
-    riempiMenuModello(document.getElementById('def_email_model'), catalogo.modelli);
+    // Cambiando provider il modello di prima non vale piu': il menu si
+    // riempie senza "(attuale)". Tornando al provider iniziale torna anche la
+    // scelta iniziale.
+    ['def_import_model', 'def_email_model'].forEach(function (id) {
+        riempiMenuModello(document.getElementById(id), catalogo.modelli,
+                          p === PROVIDER_INIZIALE_DEFAULT ? _modelliInizialiDefault[id] : '');
+    });
     document.getElementById('def_catalogo_data').textContent = CATALOGHI_DEFAULT[p] ? testoAggiornato(catalogo) : '';
 }
 

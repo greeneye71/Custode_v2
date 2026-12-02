@@ -251,7 +251,7 @@ def analizza():
     # gia' risolta e non rilegge strutture_config a ogni pagina.
     from ai_service import check_ai_configured, get_ai_config
     cfg_ia = get_ai_config(struttura_id=_struttura_import, config=config)
-    ai_ok, ai_error = check_ai_configured(cfg_ia=cfg_ia)
+    ai_ok, ai_error = check_ai_configured(cfg_ia=cfg_ia, uso='import')
     if not ai_ok:
         flash(ai_error, 'danger')
         return redirect(url_for('import.upload'))
@@ -516,11 +516,11 @@ def _registra_uso_import(cfg_ia, uso, import_id, filepath, ext,
     try:
         if not cfg_ia.get('usa_principale') or uso is None or not uso.chiamate:
             return
-        from ai_service import pagine_documento
+        from ai_service import modello_effettivo, pagine_documento
         from models import registra_uso_principale
         registra_uso_principale(
             struttura_id, divisione_id, user_id, import_id, 'import',
-            cfg_ia.get('provider'), cfg_ia.get('model_import'),
+            cfg_ia.get('provider'), modello_effettivo(cfg_ia, cfg_ia.get('model_import')),
             pagine_documento(filepath, ext), uso)
     except Exception:
         logger.exception('registro uso IA non scritto (import %s)', import_id)

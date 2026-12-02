@@ -708,6 +708,20 @@ def divisione_toggle(id):
 # CONFIGURATION
 # ============================================================================
 
+def _aggiorna_config_in_memoria(config, chiavi):
+    """Riporta `chiavi` da `config` (appena salvata) in APP_CONFIG, che il
+    resto dell'app legge al posto del file: una chiave assente in `config`
+    viene tolta anche da li'. Solo le chiavi indicate, non l'intera config."""
+    vivo = current_app.config.get('APP_CONFIG')
+    if vivo is None or vivo is config:
+        return
+    for chiave in chiavi:
+        if chiave in config:
+            vivo[chiave] = config[chiave]
+        else:
+            vivo.pop(chiave, None)
+
+
 @admin_bp.route('/configurazione', methods=['GET', 'POST'])
 @operazione_globale_required
 def configurazione():
@@ -717,6 +731,17 @@ def configurazione():
     config = load_config()
 
     if request.method == 'POST':
+        # Un modello di un'altra famiglia (claude-* con Gemini, ...) non si
+        # salva: si rifiuta tutto il form prima di toccare `config`.
+        provider = request.form.get('default_ai_provider', '').strip()
+        if provider not in [p[0] for p in AI_PROVIDERS]:
+            provider = ai_chiavi.valore_globale(config, 'ai_provider')
+        for chiave in ('default_ai_import_model', 'default_ai_email_model'):
+            modello = request.form.get(chiave, '').strip()
+            if not ai_chiavi.modello_compatibile(provider, modello):
+                flash(ai_chiavi.messaggio_modello_incompatibile(provider, modello), 'danger')
+                return redirect(url_for('admin.configurazione'))
+
         # Update config from form
         config['app_name'] = request.form.get('app_name', 'MedInventory').strip()
         config['organization'] = request.form.get('organization', 'Studio Bergamaschi').strip()
@@ -789,6 +814,11 @@ def configurazione():
                     config.pop(chiave, None)
 
         save_config(config)
+        # Pagine di struttura, import ed email leggono APP_CONFIG, caricata
+        # all'avvio: provider e modelli di sistema devono arrivarci subito.
+        _aggiorna_config_in_memoria(config, ('default_ai_provider',
+                                             'default_ai_import_model',
+                                             'default_ai_email_model'))
 
         # Operazione globale (@operazione_globale_required): non appartiene
         # a nessuna struttura, nemmeno a quella eventualmente impersonata.
@@ -951,6 +981,7 @@ def aggiorna_modelli():
             'aggiornato_il': esito['aggiornato_il'],
         }
         save_config(config)
+        _aggiorna_config_in_memoria(config, (chiave_catalogo(provider),))
         esito['salvato'] = True
         # Operazione globale: non appartiene a nessuna struttura.
         log_attivita(g.user['id'], 'aggiorna_catalogo_modelli', 'configurazione', None,

@@ -45,6 +45,7 @@ superadmin.
 Modulo senza Flask: lo importa anche `manutenzione_lib/stato.py`, che deve
 poter fotografare un'installazione diversa da quella in esecuzione.
 """
+import re
 
 # chiave per-struttura -> chiave nella configurazione globale di sistema
 CHIAVI_AI = {
@@ -101,6 +102,33 @@ CHIAVE_DEL_PROVIDER = {
     'gemini':    'gemini_api_key',
     'openai':    'openai_api_key',
 }
+
+# Famiglia dei modelli di ogni provider cloud: un modello Claude mandato a
+# Gemini (o viceversa) non e' una scelta, e' una configurazione sbagliata.
+# I provider locali servono modelli di qualunque nome e non si controllano.
+_FAMIGLIA_MODELLI = {
+    'anthropic': re.compile(r'claude-'),
+    'gemini':    re.compile(r'gemini-'),
+    'openai':    re.compile(r'gpt-|o\d'),
+}
+
+
+def modello_compatibile(provider, modello):
+    """Vero se `modello` appartiene alla famiglia del provider cloud.
+
+    Un modello vuoto vale come assente (si eredita) ed e' sempre ammesso; per
+    i provider locali non c'e' controllo."""
+    famiglia = _FAMIGLIA_MODELLI.get(provider)
+    if famiglia is None or not modello:
+        return True
+    return famiglia.match(modello.strip().lower()) is not None
+
+
+def messaggio_modello_incompatibile(provider, modello):
+    """Rifiuto di un salvataggio con un modello di un'altra famiglia."""
+    return (f'Il modello {modello} non è un modello {provider}: '
+            f'scegline uno dall\'elenco del provider. Nulla è stato salvato.')
+
 
 # Origini che indicano la configurazione di sistema, cioe' il principale.
 ORIGINI_PRINCIPALE = frozenset({'globale', 'legacy', 'default'})

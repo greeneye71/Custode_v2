@@ -92,7 +92,7 @@ def check_emails_for_division(email_cfg, app_config, db_path):
     # Vale per ogni provider (non solo la chiave Anthropic) e comprende
     # l'interruttore del principale: una struttura spenta non analizza
     # nemmeno i verbali che arrivano per email.
-    ai_ok, ai_errore = check_ai_configured(cfg_ia=cfg_ia)
+    ai_ok, ai_errore = check_ai_configured(cfg_ia=cfg_ia, uso='email')
     if not ai_ok:
         logger.info("Analisi email di %s saltata: %s", account, ai_errore)
         return
@@ -550,7 +550,8 @@ def _registra_uso_email(cfg_ia, uso, import_id, pdf_path, struttura_id, db_path)
         from models import registra_uso_principale
         registra_uso_principale(
             struttura_id, None, None, import_id, 'email',
-            cfg_ia.get('provider'), cfg_ia.get('model_email'),
+            cfg_ia.get('provider'),
+            ai_service.modello_effettivo(cfg_ia, cfg_ia.get('model_email')),
             ai_service.pagine_documento(pdf_path, 'pdf'), uso, db_path=db_path)
     except Exception:
         logger.exception('registro uso IA non scritto (email, import %s)', import_id)

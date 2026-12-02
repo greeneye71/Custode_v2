@@ -637,7 +637,7 @@ def elimina(struttura_id):
 
 # Nomi che non sono modelli di chat/analisi: embedding, sintesi e
 # trascrizione vocale, immagini, moderazione, question answering.
-_NON_CHAT = re.compile(r'embedding|tts|whisper|dall-e|imagen|aqa|moderation')
+_NON_CHAT = re.compile(r'embedding|tts|whisper|dall-e|imagen|image|aqa|moderation')
 # OpenAI: solo gpt-* e la serie o<cifra>, senza le varianti audio/immagine/
 # realtime/ricerca che non servono come modello di analisi.
 _OPENAI_CHAT = re.compile(r'^(gpt-|o\d)')
@@ -880,37 +880,56 @@ def config(struttura_id):
                            cfg=cfg,
                            cfg_ai=cfg_ai,
                            cfg_ai_ereditate=cfg_ai_ereditate,
+                           # Valori di sistema, per offrire sempre l'opzione
+                           # "dalla configurazione di sistema" nei menu modello.
+                           cfg_ai_sistema=ai_chiavi.config_ai_globale(config_globale),
                            is_admin_only=is_admin_only,
                            ai_providers=AI_PROVIDERS,
                            cataloghi=cataloghi_per_pagina(config_globale),
                            capacita_modello=capacita_modello)
 
 
+def _salva_override_ai(struttura_id, chiave, valore, config):
+    """Scrive l'override AI della struttura solo se serve: un valore vuoto o
+    uguale a quello di sistema cancella la riga, cosi' la struttura resta
+    agganciata al default e ne segue i cambiamenti invece di congelarlo."""
+    if not valore or valore == ai_chiavi.valore_globale(config, chiave):
+        execute("DELETE FROM strutture_config WHERE struttura_id=? AND chiave=?",
+                (struttura_id, chiave))
+    else:
+        set_struttura_config(struttura_id, chiave, valore)
+
+
 def _salva_modelli_struttura(struttura_id):
     """Salva provider e modelli della struttura senza il test di connessione
     (F19). Il chiamante ha gia' verificato ruolo e struttura. Un valore vuoto
-    toglie l'override e riaggancia la struttura al default di sistema; il
-    provider si scrive solo se diverso da quello che la struttura usa gia',
-    altrimenti salvare i modelli lo congelerebbe come override."""
+    o uguale al default di sistema toglie l'override (_salva_override_ai).
+    Un modello di un'altra famiglia rispetto al provider fa rifiutare tutto."""
     cfg = get_struttura_config_all(struttura_id)
     config_globale = current_app.config.get('APP_CONFIG') or {}
     modifiche = []
 
     provider = (request.form.get('ai_provider') or '').strip()
-    if provider in [p[0] for p in AI_PROVIDERS] and \
-            provider != ai_chiavi.risolvi('ai_provider', cfg.get('ai_provider'), config_globale):
-        set_struttura_config(struttura_id, 'ai_provider', provider)
+    if provider not in [p[0] for p in AI_PROVIDERS]:
+        provider = None
+    provider_effettivo = provider or ai_chiavi.risolvi(
+        'ai_provider', cfg.get('ai_provider'), config_globale)
+    for chiave in ('ai_import_model', 'ai_email_model'):
+        modello = request.form.get(chiave, '').strip()
+        if not ai_chiavi.modello_compatibile(provider_effettivo, modello):
+            flash(ai_chiavi.messaggio_modello_incompatibile(provider_effettivo, modello),
+                  'danger')
+            return redirect(url_for('strutture.config', struttura_id=struttura_id))
+
+    if provider:
+        _salva_override_ai(struttura_id, 'ai_provider', provider, config_globale)
         modifiche.append(f'provider {provider}')
 
     for chiave in ('ai_import_model', 'ai_email_model'):
         if chiave not in request.form:
             continue
         valore = request.form.get(chiave, '').strip()
-        if valore:
-            set_struttura_config(struttura_id, chiave, valore)
-        else:
-            execute("DELETE FROM strutture_config WHERE struttura_id=? AND chiave=?",
-                    (struttura_id, chiave))
+        _salva_override_ai(struttura_id, chiave, valore, config_globale)
         modifiche.append(f'{chiave} {valore or "(sistema)"}')
 
     log_attivita(g.user['id'], 'modifica', 'strutture_config', struttura_id,
@@ -992,8 +1011,14 @@ def test_ai_config(struttura_id):
         'ai_local_base_url': base_url_richiesto,
         'ai_local_model':    (data.get('local_model') or '').strip(),
     }
+    # Provider e modelli uguali a quelli di sistema non diventano override
+    # (_salva_override_ai); l'URL locale e' la credenziale che decide chi
+    # paga, e una struttura che lo scrive lo fa suo anche se coincide.
     for chiave, valore in fields_to_save.items():
-        if valore:
+        if chiave != 'ai_local_base_url':
+            _salva_override_ai(struttura_id, chiave, valore,
+                               current_app.config.get('APP_CONFIG') or {})
+        elif valore:
             set_struttura_config(struttura_id, chiave, valore)
         else:
             execute(

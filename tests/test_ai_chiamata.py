@@ -313,3 +313,28 @@ def test_uso_somma_e_none():
     assert (u.token_input, u.token_output, u.chiamate) == (10, 5, 2)
     assert UsoIA().token_input is None
     assert UsoIA().token_output is None
+
+
+# --- timeout derivato da max_tokens (revisione 2.9.1, F5) -------------------
+
+@pytest.mark.parametrize('max_tokens, atteso', [
+    (10, 180), (4096, 180), (8192, 196), (16000, 326),
+])
+def test_timeout_cloud_derivato_da_max_tokens(monkeypatch, attese, max_tokens, atteso):
+    """Senza timeout esplicito il cloud concede max(180, max_tokens // 60 + 60)
+    secondi: 16000 token di uscita a ~90 token/s non stanno in 180 s."""
+    finto = _usa(monkeypatch, (200, json_anthropic()))
+    _chiama_ia(CFG_ANTHROPIC, 's', 'u', modello='claude-sonnet-5-5', max_tokens=max_tokens)
+    assert finto.chiamate[0][1]['timeout'] == atteso
+
+
+def test_timeout_locale_non_derivato(monkeypatch, attese):
+    finto = _usa(monkeypatch, (200, json_openai()))
+    _chiama_ia(CFG_LOCALE, 's', 'u', modello='m', max_tokens=16000)
+    assert finto.chiamate[0][1]['timeout'] == 300
+
+
+def test_url_completions_gemini_inutilizzato_rimosso():
+    """M3: la chiamata Gemini usa generateContent; l'URL OpenAI-compatibile
+    non serve piu'."""
+    assert not hasattr(ai_service, '_GEMINI_COMPLETIONS_URL')

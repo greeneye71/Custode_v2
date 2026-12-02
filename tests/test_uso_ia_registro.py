@@ -264,6 +264,23 @@ def test_excel_una_pagina(app, scenario, ia, tmp_path):
                                                           20 * len(ia.chiamate))
 
 
+CFG_LOCALE_PRINCIPALE = dict(CFG_PRINCIPALE, provider='ollama',
+                             local_base_url='http://127.0.0.1:11434',
+                             local_model='llama-locale')
+
+
+def test_import_locale_registra_il_modello_locale(app, scenario, ia, tmp_path):
+    """M1: con un provider locale la chiamata va a local_model, ed e' quello
+    il modello che il registro deve riportare."""
+    ia.analisi = INVENTARIO_JSON
+    percorso = _excel(tmp_path / 'inv.xlsx',
+                      [['Inventario apparecchi'], ['Pulsossimetro', 'ACME', 'Pulsar 1', 'SN-TEST-1']])
+    _esegui_import(app, scenario, percorso, 'xlsx', cfg_ia=CFG_LOCALE_PRINCIPALE)
+    r = _righe(app)
+    assert len(r) == 1
+    assert (r[0]['provider'], r[0]['modello']) == ('ollama', 'llama-locale')
+
+
 def test_chiave_propria_nessuna_riga(app, scenario, ia, pdf_verifiche_sintetico):
     iid = _esegui_import(app, scenario, pdf_verifiche_sintetico, 'pdf', cfg_ia=CFG_PROPRIA)
     assert _stato_import(app, iid) == 'completed'
@@ -376,6 +393,14 @@ def test_email_riga_senza_divisione_utente(app, scenario, ia, pdf_verifiche_sint
 def test_email_chiave_propria_nessuna_riga(app, scenario, ia, pdf_verifiche_sintetico):
     _processa_email(app, scenario, pdf_verifiche_sintetico, CFG_PROPRIA)
     assert ia.chiamate and _righe(app) == []
+
+
+def test_email_locale_registra_il_modello_locale(app, scenario, ia, pdf_verifiche_sintetico):
+    """M1, lato posta: il registro riporta local_model, non model_email."""
+    _processa_email(app, scenario, pdf_verifiche_sintetico, CFG_LOCALE_PRINCIPALE)
+    r = _righe(app)
+    assert len(r) == 1
+    assert (r[0]['provider'], r[0]['modello']) == ('ollama', 'llama-locale')
 
 
 # --- ciclo di vita ---------------------------------------------------------

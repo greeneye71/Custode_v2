@@ -18,7 +18,8 @@
     </div>
 </div>
 
-{% if import_rec.stato == 'completed' and import_rec.errori_dettaglio %}
+{% if import_rec.stato == 'completed' and import_rec.errori_dettaglio
+      and import_rec.tipo_import != 'verbale_email' %}
 <div class="alert alert-warning">
     <i class="bi bi-exclamation-triangle me-2"></i>{{ import_rec.errori_dettaglio }}
 </div>

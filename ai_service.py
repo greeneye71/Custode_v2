@@ -25,7 +25,7 @@ from typing import Optional
 
 import httpx
 
-from ai_chiavi import DEFAULT_AI, risolvi, usa_principale
+from ai_chiavi import DEFAULT_AI, modello_compatibile, risolvi, usa_principale
 from sicurezza_url import valida_url_ai_locale, leggi_allowlist
 from validazione_dominio import TIPO_NON_CLASSIFICATO
 
@@ -133,9 +133,6 @@ REGOLE:
 # Provider abstraction
 # ---------------------------------------------------------------------------
 
-_GEMINI_COMPLETIONS_URL = (
-    'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'
-)
 _GEMINI_GENERATE_URL = (
     'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
 )
@@ -248,12 +245,20 @@ _ANTHROPIC_VERSION = '2023-06-01'
 _RITARDI_RETRY = (2, 6, 15)   # secondi fra un tentativo e il successivo
 # La risposta non in streaming non manda niente finche' la generazione non
 # finisce: il timeout di lettura e' l'intero tempo concesso al modello. I
-# server locali, spesso su CPU, ne hanno bisogno di piu'.
+# server locali, spesso su CPU, ne hanno bisogno di piu'. Per il cloud 180 s
+# e' il minimo: con un limite di uscita alto il timeout cresce con max_tokens
+# (vedi _timeout_cloud), altrimenti un'analisi lunga scadrebbe a meta'.
 _TIMEOUT_CLOUD = 180
 _TIMEOUT_LOCALE = 300
 # Un ReadTimeout vuol dire una generazione lunga, gia' pagata e magari ancora
 # in corso sul server: si ritenta una sola volta, non tre.
 _MAX_RETRY_READ_TIMEOUT = 1
+
+
+def _timeout_cloud(max_tokens):
+    """Timeout di lettura per il cloud: 180 s, o un secondo ogni 60 token di
+    uscita piu' 60 s di margine se e' di piu' (16000 token -> 326 s)."""
+    return max(_TIMEOUT_CLOUD, max_tokens // 60 + 60)
 
 
 @dataclass
@@ -615,9 +620,10 @@ def ragiona_di_default(provider, modello):
 
 
 # Il limite di uscita conta anche il ragionamento: con 8192/4096 i modelli
-# che pensano di default troncavano l'analisi. 16000 sta nel timeout cloud di
-# 180 s anche a ~90 token/s, ed e' un tetto: un modello che finisce prima non
-# lo spende.
+# che pensano di default troncavano l'analisi. 16000 e' un tetto: un modello
+# che finisce prima non lo spende. A ~90 token/s sono quasi 180 s di sola
+# uscita, quindi il timeout cloud non e' fisso ma cresce con max_tokens
+# (_timeout_cloud: 16000 -> 326 s).
 _MAX_TOKENS_ANALISI_RAGIONAMENTO = 16000
 
 
@@ -684,7 +690,8 @@ def _chiama_ia(cfg_ia, sistema, testo_utente, *, modello, max_tokens,
         costruisci, estrai = _richiesta_locale, _estrai_openai
         modello = modello_effettivo(cfg_ia, modello)
     if timeout is None:
-        timeout = _TIMEOUT_CLOUD if provider in _PROVIDER_CLOUD else _TIMEOUT_LOCALE
+        timeout = (_timeout_cloud(max_tokens) if provider in _PROVIDER_CLOUD
+                   else _TIMEOUT_LOCALE)
 
     url, headers, corpo = costruisci(cfg_ia, sistema, testo_utente, modello,
                                      max_tokens, pdf_path)
@@ -773,10 +780,27 @@ def _chiama_con_pdf(cfg_ia, sistema, istruzione, pdf_path, modello, max_tokens, 
 MESSAGGIO_PRINCIPALE_NON_CONSENTITO = 'IA non configurata per questa struttura'
 
 
-def check_ai_configured(config=None, struttura_id=None, cfg_ia=None):
+def _errore_modello(ai_cfg, uso):
+    """Messaggio se il modello di `uso` ('import' o 'email') non e' della
+    famiglia del provider cloud. Succede soprattutto quando nessuno l'ha
+    scelto: DEFAULT_AI propone claude-*, e Gemini o OpenAI lo rifiuterebbero
+    a ogni chiamata."""
+    if uso is None:
+        return None
+    provider = ai_cfg.get('provider')
+    modello = ai_cfg.get('model_import' if uso == 'import' else 'model_email')
+    if modello_compatibile(provider, modello):
+        return None
+    return (f'Modello non configurato per {provider}: {modello} non è un modello '
+            f'{provider}. Sceglilo nella configurazione IA.')
+
+
+def check_ai_configured(config=None, struttura_id=None, cfg_ia=None, uso=None):
     """Check if AI is properly configured. Returns (ok, error_message).
 
-    Con `cfg_ia` gia' risolto non rilegge la configurazione."""
+    Con `cfg_ia` gia' risolto non rilegge la configurazione. Con `uso`
+    ('import' o 'email') controlla anche che il modello di quell'uso sia della
+    famiglia del provider cloud."""
     ai_cfg = cfg_ia if cfg_ia is not None else _get_ai_config(config, struttura_id)
 
     # Prima di tutto l'interruttore: una struttura a cui il superadmin ha
@@ -787,6 +811,10 @@ def check_ai_configured(config=None, struttura_id=None, cfg_ia=None):
         return False, MESSAGGIO_PRINCIPALE_NON_CONSENTITO
 
     provider = ai_cfg['provider']
+
+    errore_modello = _errore_modello(ai_cfg, uso)
+    if errore_modello:
+        return False, errore_modello
 
     if provider == 'anthropic':
         if not ai_cfg['api_key']:

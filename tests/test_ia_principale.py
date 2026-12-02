@@ -156,6 +156,53 @@ def test_interruttore_spento_con_chiave_propria_passa(app, dati):
         assert check_ai_configured(app.config['APP_CONFIG'], dati['s2'])[0] is True
 
 
+def _gemini_senza_modelli(app):
+    """Installazione Gemini senza modelli scelti: DEFAULT_AI darebbe claude-*."""
+    cfg = app.config['APP_CONFIG']
+    cfg['default_ai_provider'] = 'gemini'
+    cfg['default_gemini_api_key'] = 'g-sistema'
+    for k in ('default_ai_import_model', 'default_ai_email_model',
+              'ai_import_model', 'ai_email_model'):
+        cfg.pop(k, None)
+    return cfg
+
+
+@pytest.mark.parametrize('uso', ['import', 'email'])
+def test_modello_di_default_claude_con_gemini_non_configurato(app, dati, uso):
+    from ai_service import check_ai_configured, get_ai_config
+    cfg = _gemini_senza_modelli(app)
+    with app.app_context():
+        cfg_ia = get_ai_config(struttura_id=dati['s'], config=cfg)
+    ok, msg = check_ai_configured(cfg_ia=cfg_ia, uso=uso)
+    assert ok is False
+    assert 'modello non configurato per gemini' in msg.lower()
+
+
+def test_modello_della_famiglia_giusta_passa(app, dati):
+    from ai_service import check_ai_configured, get_ai_config
+    cfg = _gemini_senza_modelli(app)
+    cfg['default_ai_import_model'] = 'gemini-2.5-pro'
+    with app.app_context():
+        cfg_ia = get_ai_config(struttura_id=dati['s'], config=cfg)
+    assert check_ai_configured(cfg_ia=cfg_ia, uso='import') == (True, None)
+    # l'email ha ancora il default claude-*: rifiutata
+    assert check_ai_configured(cfg_ia=cfg_ia, uso='email')[0] is False
+
+
+def test_import_rifiutato_con_modello_di_altro_provider(client, app, dati, monkeypatch):
+    import import_bp
+    partiti = []
+    monkeypatch.setattr(import_bp, '_run_import_async', lambda *a, **k: partiti.append(a))
+    _gemini_senza_modelli(app)
+    entra(client, 'admin@a.it')
+    r = client.post('/import/analizza', data={
+        'file': (io.BytesIO(b'colonna1,colonna2\nabc,def\n'), 'test.csv'),
+        'divisione_id': str(dati['d']),
+    }, content_type='multipart/form-data', follow_redirects=True)
+    assert 'modello non configurato per gemini' in r.get_data(as_text=True).lower()
+    assert partiti == []
+
+
 # ---------------------------------------------------------------------------
 # Import
 # ---------------------------------------------------------------------------
@@ -263,8 +310,18 @@ def test_email_funziona_con_gemini(app, dati, email_attiva):
     cfg['default_anthropic_api_key'] = ''
     cfg.pop('anthropic_api_key', None)
     cfg['default_gemini_api_key'] = 'g-sistema'
+    cfg['default_ai_email_model'] = 'gemini-2.5-flash'
     email_monitor.check_all_emails(app)
     assert email_attiva != []
+
+
+def test_email_saltata_con_modello_claude_e_gemini(app, dati, email_attiva):
+    """Revisione 2.9.1 (F2): senza modello email scelto il default e'
+    claude-*, che Gemini non conosce: la casella non si analizza."""
+    import email_monitor
+    _gemini_senza_modelli(app)
+    email_monitor.check_all_emails(app)
+    assert email_attiva == []
 
 
 # ---------------------------------------------------------------------------

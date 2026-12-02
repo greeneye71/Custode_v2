@@ -203,6 +203,21 @@ def test_scansionato_non_verificato_passa_con_avviso(app, client, scenario, ia,
     assert 'non verificato' in pagina.get_data(as_text=True)
 
 
+def test_preview_verbale_email_senza_riquadro_avviso(app, client, scenario):
+    """M4: per i verbali arrivati per email errori_dettaglio non e' un avviso
+    di analisi, e il riquadro giallo non va mostrato."""
+    from models import execute
+    with app.app_context():
+        iid = execute(
+            "INSERT INTO import_history (tipo_import, filename, filepath, struttura_id, "
+            "stato, errori_dettaglio) VALUES ('verbale_email', 'v.pdf', 'v.pdf', ?, "
+            "'completed', 'TESTO-DETTAGLIO-EMAIL')", (scenario['struttura'],)).lastrowid
+    client.post('/login', data={'email': 'adminc@i.it', 'password': 'Passw0rd!'})
+    pagina = client.get(f'/import/{iid}/preview')
+    assert pagina.status_code == 200
+    assert 'TESTO-DETTAGLIO-EMAIL' not in pagina.get_data(as_text=True)
+
+
 def test_pdf_con_testo_non_verificato_senza_avviso(app, scenario, ia, pdf_verifiche_sintetico):
     # L'avviso riguarda solo i PDF senza testo: il testo lo leggono tutti.
     iid = _esegui_import(app, scenario, pdf_verifiche_sintetico, CFG_NUOVO)
