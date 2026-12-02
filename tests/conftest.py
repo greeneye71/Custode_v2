@@ -12,6 +12,13 @@ import pytest
 RADICE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RADICE)
 
+import app as _modulo_app  # noqa: E402
+
+# La fixture `app` sostituisce check_version_update con un no-op: l'originale si
+# conserva qui, a livello di modulo, cosi' un test puo' provarla anche da solo.
+if getattr(_modulo_app, '_check_version_update_originale', None) is None:
+    _modulo_app._check_version_update_originale = _modulo_app.check_version_update
+
 
 @pytest.fixture
 def app(tmp_path):

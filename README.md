@@ -91,11 +91,12 @@ Creare `config.local.json` copiando `config.local.example.json` e personalizzand
 | `encryption_key` | string | *(auto-generata)* | Chiave per la cifratura delle password IMAP |
 | `session_lifetime_hours` | integer | `8` | Durata della sessione utente in ore |
 | `backup_retention` | integer | `4` | Numero di backup automatici da conservare |
-| `ai_provider` | string | `"anthropic"` | Provider AI: `anthropic`, `ollama`, `lmstudio`, `openai_compatible` |
+| `ai_provider` | string | `"anthropic"` | Provider AI: `anthropic`, `gemini`, `openai`, `ollama`, `lmstudio`, `openai_compatible` |
 | `anthropic_api_key` | string | `""` | Chiave API Anthropic (obbligatoria se `ai_provider=anthropic`) |
+| `gemini_api_key` | string | `""` | Chiave API Google Gemini (obbligatoria se `ai_provider=gemini`) |
+| `openai_api_key` | string | `""` | Chiave API OpenAI (obbligatoria se `ai_provider=openai`) |
 | `ai_import_model` | string | `"claude-sonnet-5-5"` | Modello AI per import documenti |
 | `ai_email_model` | string | `"claude-haiku-5-5"` | Modello AI per parsing email/manutenzioni |
-| `ai_verifiche_model` | string | `"claude-haiku-4-5-20251001"` | Modello AI per import verifiche elettriche |
 | `ai_local_base_url` | string | `""` | URL base del server AI locale (Ollama/LM Studio) |
 | `ai_local_model` | string | `""` | Nome del modello locale |
 | `email_check_interval_minutes` | integer | `15` | Intervallo di polling IMAP in minuti |
@@ -279,6 +280,8 @@ La modalità si imposta per singola struttura nell'interfaccia superadmin (`/str
 | Provider | Configurazione |
 |---|---|
 | **Anthropic Claude** (default) | `ai_provider: "anthropic"`, `anthropic_api_key: "sk-..."` |
+| **Google Gemini** | `ai_provider: "gemini"`, `gemini_api_key: "..."` |
+| **OpenAI** | `ai_provider: "openai"`, `openai_api_key: "sk-..."` |
 | **Ollama** (locale) | `ai_provider: "ollama"`, `ai_local_base_url: "http://localhost:11434"`, `ai_local_model: "llama3"` |
 | **LM Studio** (locale) | `ai_provider: "lmstudio"`, `ai_local_base_url: "http://localhost:1234/v1"`, `ai_local_model: "..."` |
 | **OpenAI-compatible** | `ai_provider: "openai_compatible"`, `ai_local_base_url: "..."`, `ai_local_model: "..."` |

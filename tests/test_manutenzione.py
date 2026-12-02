@@ -750,13 +750,25 @@ def test_crea_superadmin_conserva_valida_password():
     assert crea_superadmin.valida_password('Password1') == []
 
 
-def test_la_versione_e_coerente_ovunque():
-    """config.json e APP_VERSION devono dire la stessa cosa.
-
-    Sono due file letti da percorsi diversi: quando divergono, l'interfaccia
-    mostra una versione e il controllo aggiornamenti un'altra.
-    """
+def test_la_versione_di_esempio_coincide_con_app_version():
     import app as modulo_app
-    with open(os.path.join(RADICE, 'config.json'), encoding='utf-8') as f:
-        config = _json.load(f)
-    assert config['version'] == modulo_app.APP_VERSION == '2.9.1'
+    with open(os.path.join(RADICE, 'config.example.json'), encoding='utf-8') as f:
+        assert _json.load(f)['version'] == modulo_app.APP_VERSION
+
+
+def test_config_json_vecchio_viene_riallineato(tmp_path, monkeypatch):
+    """Il riallineamento di config.json si prova su una copia in cartella
+    temporanea: il file reale e' gitignored e dipende dalla macchina."""
+    import app as modulo_app
+    config = tmp_path / 'config.json'
+    config.write_text(_json.dumps({'version': '0.0.1', 'database_path': 'x'}),
+                      encoding='utf-8')
+    monkeypatch.setattr(modulo_app, 'CONFIG_PATH', str(config))
+    monkeypatch.setattr(modulo_app.percorsi, 'percorso',
+                        lambda *parti: os.path.join(str(tmp_path), *parti))
+    vivo = {'version': '0.0.1'}
+    modulo_app._check_version_update_originale(vivo)
+    assert _json.loads(config.read_text(encoding='utf-8'))['version'] == modulo_app.APP_VERSION
+    assert vivo['version'] == modulo_app.APP_VERSION
+    assert list(tmp_path.glob('config.json.bak_*'))
+    assert (tmp_path / 'data' / '.version_notice').exists()

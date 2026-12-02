@@ -377,6 +377,8 @@ La configurazione dell'applicazione è memorizzata nel file `config.json`, creat
 | `backup_retention` | 4 | Numero di backup da conservare |
 | `archivio_retention` | 2 | Numero di archivi di ripristino completo da conservare |
 | `anthropic_api_key` | *(vuoto)* | Chiave API Anthropic per Claude |
+| `gemini_api_key` | *(vuoto)* | Chiave API Google Gemini |
+| `openai_api_key` | *(vuoto)* | Chiave API OpenAI |
 | `ai_import_model` | claude-sonnet-5-5 | Modello AI per import inventario |
 | `ai_email_model` | claude-haiku-5-5 | Modello AI per parsing email |
 | `email_check_interval_minutes` | 15 | Intervallo controllo email IMAP (minuti) |
@@ -411,7 +413,7 @@ Al primo accesso verrà obbligatoriamente richiesto di cambiare la password.
 1. **Cambiare la password** dell'amministratore (obbligatorio al primo accesso)
 2. **Configurare il nome della struttura** (Amministrazione > Configurazione)
 3. **Rinominare le divisioni** predefinite (Amministrazione > Divisioni)
-4. **Inserire la chiave API Anthropic** se si intende usare l'import AI (Amministrazione > Configurazione)
+4. **Inserire la chiave API del provider cloud scelto** (Anthropic, Google Gemini o OpenAI) se si intende usare l'import AI (Amministrazione > Configurazione)
 5. **Configurare le caselle email** per il monitoraggio IMAP (Amministrazione > Config Email)
 6. **Creare gli utenti** necessari (Amministrazione > Utenti)
 
@@ -653,7 +655,7 @@ Registro cronologico di tutte le azioni degli utenti:
 
 ## 8. Funzionalità AI
 
-MedInventory utilizza l'API Claude di Anthropic per due funzionalità:
+MedInventory utilizza un provider AI cloud (Anthropic Claude, Google Gemini o OpenAI) oppure un server locale (Ollama, LM Studio, compatibile OpenAI) per due funzionalità:
 
 ### 8.1 Import inventario (Claude Sonnet)
 
@@ -684,8 +686,8 @@ MedInventory utilizza l'API Claude di Anthropic per due funzionalità:
 
 ### Requisiti
 
-- Chiave API Anthropic valida (inseribile da Configurazione)
-- Connessione internet per raggiungere l'API Anthropic
+- Chiave API valida del provider cloud scelto: Anthropic, Google Gemini o OpenAI (inseribile da Configurazione)
+- Connessione internet per raggiungere l'API del provider cloud (non necessaria con un server locale)
 - I modelli AI possono essere personalizzati nella configurazione
 
 ---
@@ -1442,7 +1444,7 @@ venv\Scripts\pip install -r requirements.txt
 
 ### L'import AI non funziona
 
-1. Verificare che la chiave API Anthropic sia configurata (Amministrazione > Configurazione)
+1. Verificare che la chiave API del provider scelto (Anthropic, Gemini, OpenAI) sia configurata (Amministrazione > Configurazione)
 2. Verificare la connessione internet dal server
 3. Verificare che il file caricato contenga dati leggibili (non immagini scannerizzate senza OCR)
 
