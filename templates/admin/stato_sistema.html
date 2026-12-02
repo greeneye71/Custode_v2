@@ -23,7 +23,7 @@
         {% else %}
         <p class="small text-muted">
             Eseguita il {{ ultima.eseguita_il }} ({{ ultima.origine }}):
-            {{ ultima.errori }} errori, {{ ultima.avvisi }} avvisi.
+            {{ ultima.errori }} {{ 'errore' if ultima.errori == 1 else 'errori' }}, {{ ultima.avvisi }} {{ 'avviso' if ultima.avvisi == 1 else 'avvisi' }}.
         </p>
         <div class="table-responsive">
             <table class="table table-sm align-middle mb-0">

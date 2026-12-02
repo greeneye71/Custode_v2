@@ -6,6 +6,33 @@ Versioning basato su [Semantic Versioning](https://semver.org/lang/it/).
 
 ---
 
+## [2.9.3] - 2026-12-02
+
+Integrita' degli allegati e stato del sistema. Nessuna modifica allo schema
+(resta 291): l'esito della diagnosi sta in `data/stato_sistema.json`.
+
+### Aggiunto
+
+- Pagina "Stato del sistema" (`/admin/stato-sistema`): esito dell'ultima
+  diagnosi, pulsante "Esegui ora", elenco degli allegati mancanti.
+- Diagnosi notturna (dalle 02:00) con mail ai superadmin solo per errori nuovi
+  o cambiati; se l'invio fallisce si riprova la notte dopo.
+- Rimozione confermata dei riferimenti mancanti: agisce solo sul database, solo
+  sulle voci mostrate, ancora mancanti e invariate; mai automatica. Rifiutata
+  se la cartella degli upload e' vuota, assente (volume non montato) o se
+  manca oltre il 50% dei file.
+
+### Corretto
+
+- Gli allegati mancanti erano cercati su percorsi minuscolizzati: su
+  filesystem case-sensitive (Linux, container) i file con maiuscole
+  risultavano falsi mancanti.
+- `/uploads` su un file assente risponde con un messaggio leggibile invece del
+  404 generico; lo storico import segnala i file non piu' disponibili.
+- Singolare/plurale nei messaggi di diagnosi e di rimozione ("1 errore").
+
+---
+
 ## [2.9.2] - 2026-12-02
 
 Correzioni sulla gestione dei modelli IA e sulle risposte di errore dei

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**MedInventory v2.9.2** (Custode_v2) — Italian-language web application for managing medical devices (*apparecchi elettromedicali*) in healthcare facilities. Multi-tenant: one deployment hosts several *strutture* (facilities), each with its own divisions, users, data and AI configuration. Built for Windows LAN deployment by Studio Bergamaschi.
+**MedInventory v2.9.3** (Custode_v2) — Italian-language web application for managing medical devices (*apparecchi elettromedicali*) in healthcare facilities. Multi-tenant: one deployment hosts several *strutture* (facilities), each with its own divisions, users, data and AI configuration. Built for Windows LAN deployment by Studio Bergamaschi.
 
 **Stack:** Flask 3.x + SQLite3 + HTMX + Bootstrap 5 + AI (Anthropic Claude / Google Gemini / OpenAI / Ollama / LM Studio)
 
@@ -138,7 +138,7 @@ not be able to widen it.
 | `apparecchi.py` | `/apparecchi` | Medical device CRUD, accessories, file uploads, QR code, soft-delete (dismissione) |
 | `manutenzioni.py` | `/manutenzioni` | Maintenance records, deadlines, scadenzario view, verbale PDF upload/download |
 | `verifiche.py` | `/verifiche` | Electrical safety checks (verifiche di sicurezza elettrica) + AI bulk import |
-| `admin.py` | `/admin` | Users, divisions, global config, backup, activity log, security, tecnici |
+| `admin.py` | `/admin` | Users, divisions, global config, backup, activity log, security, tecnici, system status (`/admin/stato-sistema`) |
 | `strutture_bp.py` | `/strutture` | Facility CRUD, per-facility config + AI test, API tokens |
 | `import_bp.py` | `/import` | AI-powered unified document import + email queue review |
 | `export_bp.py` | `/export` | Excel/PDF report generation |
@@ -151,13 +151,15 @@ not be able to widen it.
 | `ai_service.py` | AI provider abstraction: text extraction + structured JSON parsing, per-struttura config resolution. Every provider call goes through the single core `_chiama_ia` over `httpx` (retry, timeouts, readable network errors via `ErroreReteIA`, no SDK: the `anthropic` package is gone). Also the model-capability map (`capacita_modello`: reads PDF / text only, decides whether a scanned PDF can be sent) and the model catalogue helpers (`leggi_catalogo`, `cataloghi_per_pagina`) |
 | `schema_ia.py` | DDL of `uso_ia_principale` and `strutture.ia_principale_consentita`; Flask-free like `schema_impianti.py`, shared by `models.apply_schema_updates()` and `migrate.py` |
 | `email_monitor.py` | IMAP polling, PDF extraction, AI parsing of maintenance reports |
-| `scheduler.py` | Background daemon: email checks, session cleanup, auto-backups, deadline digests, scheduled PDF reports |
+| `scheduler.py` | Background daemon: email checks, session cleanup, auto-backups, deadline digests, scheduled PDF reports, nightly diagnosis (from 02:00, mail to superadmins only on new or changed errors) |
 | `backup_service.py` | SQLite backup/restore lifecycle |
 | `archivio_recupero.py` | Disaster-recovery archive: one ZIP with database, `uploads/`, config, SHA-256 manifest and restore instructions, plus the verify step that doubles as the documented restore drill. Flask-free |
 | `export_service.py` | Report generation logic (openpyxl, fpdf2) |
 | `cloudflare_mode.py` | Cloudflare Tunnel setup helper; `--test` skips host checks inside the container and takes `--hostname` |
 | `sicurezza_url.py` | URL validation for the local AI server: scheme, blocked networks after DNS resolution, ports, optional `ai_local_url_allowlist`. Flask-free |
 | `allegati.py` | Upload validation: magic bytes against the declared extension, empty files, zip-bomb ratio. Every upload route calls `allegati.verifica()`. Flask-free |
+| `allegati_mancanti.py` | Missing attachment references listed from `COLONNE_ALLEGATI` with original-case paths, `motivo_rifiuto` (unmounted/empty uploads folder, over 50% missing), `rimuovi_riferimenti` acting only on the shown, still-missing, unchanged keys; DB only, never files. Flask-free |
+| `stato_sistema.py` | Diagnosis result in `data/stato_sistema.json`, fingerprint of the errors so the same mail is not repeated, recipients (superadmins; admins in single-struttura installs without a superadmin). Flask-free |
 | `coda_import.py` | Admission limit for background AI import analyses: global and per-facility caps, slot reserved before the upload is written. Not a durable queue. Flask-free |
 | `percorsi.py` | Where state lives: `radice()`, `percorso()`, `modello()`; honours `MEDINVENTORY_RADICE` so that sources and state can be separated (container). Flask-free |
 | `models.py` | DB helpers: `get_db()`, query wrappers, scope helpers, incremental schema updates |
@@ -227,6 +229,10 @@ reuses `utente_service.cancella_utente()` by default (tombstone rows, `*_by`
 untouched) and `struttura_service._rimuovi_utenti()` under `--definitivo`. The
 replacement login is created inside the same transaction, and the command
 refuses to leave a database nobody can log into.
+
+Removing missing attachment references is never automatic: it happens only from
+the "Stato del sistema" page after an explicit confirmation, and no CLI tool or
+scheduled task calls `allegati_mancanti.rimuovi_riferimenti`.
 
 ## Key Conventions
 

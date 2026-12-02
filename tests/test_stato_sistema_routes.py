@@ -103,13 +103,26 @@ def test_esegui_ora_salva_e_mostra_l_esito(client, scenario):
     assert riga is not None and riga['struttura_id'] is None
 
 
+def test_esegui_ora_singolare_per_uno(client, scenario, monkeypatch):
+    import stato_sistema as ss
+    monkeypatch.setattr(ss, 'esegui_diagnosi', lambda *a, **k: {
+        'errori': 1, 'avvisi': 1, 'esiti': [], 'origine': 'manuale',
+        'eseguita_il': '2026-12-02 02:00:00'})
+    monkeypatch.setattr(ss, 'salva_esito', lambda *a, **k: None)
+    entra(client, 'super@x.it')
+    r = client.post('/admin/stato-sistema/esegui', follow_redirects=True)
+    assert 'Diagnosi eseguita: 1 errore, 1 avviso.'.encode() in r.data
+    riga = _leggi(scenario, "SELECT * FROM log_attivita WHERE azione='diagnosi'")
+    assert riga['dettagli'] == 'Diagnosi manuale: 1 errore, 1 avviso'
+
+
 def test_riepilogo_mostra_solo_le_chiavi_inviate_ancora_mancanti(client, scenario):
     entra(client, 'super@x.it')
     r = client.post('/admin/stato-sistema/riferimenti/riepilogo',
                     data={'chiave': [_chiave_di(scenario, 'manca1.jpg'), 'inventata|x|1|y']})
     assert b'manca1.jpg' in r.data and b'manca2.jpg' not in r.data
     assert b'Conferma rimozione' in r.data and 'campo svuotato'.encode() in r.data
-    assert 'non sono più mancanti o sono cambiati'.encode() in r.data
+    assert 'non è più mancante o è cambiato'.encode() in r.data
     assert _foto_mancanti_in_db(scenario) == 2    # il riepilogo non scrive
 
 

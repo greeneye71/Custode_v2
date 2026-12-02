@@ -1669,12 +1669,20 @@ def stato_sistema_esegui():
         uploads_path=current_app.config['UPLOADS_PATH'],
         backups_path=current_app.config['BACKUPS_PATH'], origine='manuale')
     ss.salva_esito(ss.percorso_stato(db_path), esito)
+    riepilogo = _conteggi_diagnosi(esito)
     log_attivita(g.user['id'], 'diagnosi', 'sistema', None,
-                 f"Diagnosi manuale: {esito['errori']} errori, {esito['avvisi']} avvisi",
+                 f"Diagnosi manuale: {riepilogo}",
                  request.remote_addr, struttura_id=None)
-    flash(f"Diagnosi eseguita: {esito['errori']} errori, {esito['avvisi']} avvisi.",
+    flash(f"Diagnosi eseguita: {riepilogo}.",
           'danger' if esito['errori'] else ('warning' if esito['avvisi'] else 'success'))
     return redirect(url_for('admin.stato_sistema'))
+
+
+def _conteggi_diagnosi(esito):
+    """'1 errore, 2 avvisi': singolare per 1."""
+    e, a = esito['errori'], esito['avvisi']
+    return (f"{e} {'errore' if e == 1 else 'errori'}, "
+            f"{a} {'avviso' if a == 1 else 'avvisi'}")
 
 
 @admin_bp.route('/stato-sistema/riferimenti/riepilogo', methods=['POST'])
@@ -1726,8 +1734,11 @@ def riferimenti_rimuovi():
     n = len(esito.rimossi)
     testo = 'Rimosso 1 riferimento.' if n == 1 else f'Rimossi {n} riferimenti.'
     if esito.ignorate:
-        testo += (f' {esito.ignorate} lasciati invariati perché non più '
-                  f'mancanti o cambiati.')
+        if esito.ignorate == 1:
+            testo += ' 1 lasciato invariato perché non più mancante o cambiato.'
+        else:
+            testo += (f' {esito.ignorate} lasciati invariati perché non più '
+                      f'mancanti o cambiati.')
     flash(testo, 'success' if n else 'warning')
     return redirect(url_for('admin.stato_sistema'))
 

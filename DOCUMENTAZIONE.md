@@ -640,6 +640,33 @@ Impostazione delle caselle IMAP per il monitoraggio automatico dei verbali:
 
 Vedi [sezione 11](#11-backup-e-ripristino).
 
+### Stato del sistema
+
+Pagina *Amministrazione > Stato del sistema*, riservata al **superadmin**. Nelle
+installazioni a singola struttura la raggiunge anche l'**admin**, che in
+assenza di un superadmin riceve anche la mail notturna.
+
+- **Cosa mostra**: l'esito dell'ultima diagnosi (data, origine manuale o
+  notturna, numero di errori e avvisi, rimedio suggerito per ciascun controllo)
+  e l'elenco degli allegati che il database cita ma che non si trovano sul disco.
+  Il pulsante **Esegui ora** lancia subito una diagnosi.
+- **Diagnosi notturna**: ogni notte dalle 02:00. La mail parte solo se compaiono
+  errori nuovi o cambiati rispetto all'ultima segnalazione, quindi lo stesso
+  problema non genera una mail ogni giorno. Se l'invio fallisce si riprova la
+  notte successiva.
+- **Rimozione dei riferimenti mancanti**: si selezionano le voci, si apre un
+  riepilogo e si conferma. Vengono tolti dal database solo i riferimenti
+  selezionati che risultano ancora mancanti e invariati; i file su disco non
+  vengono mai toccati. Non avviene mai in automatico.
+- **Perche' puo' essere rifiutata**: se la cartella degli upload e' vuota o non
+  esiste (tipicamente il volume non e' montato) oppure se manca piu' del 50%
+  dei file, il programma rifiuta la rimozione: cancellare i riferimenti
+  cancellerebbe l'unica traccia di allegati che in realta' esistono. Montare il
+  volume e rifare la diagnosi.
+- Un file citato ma assente, aperto da `/uploads`, mostra un messaggio chiaro
+  invece del 404 generico; nello storico degli import il file non piu'
+  disponibile e' segnalato da un'etichetta.
+
 ### 7.6 Log attività
 
 Registro cronologico di tutte le azioni degli utenti:
@@ -1538,5 +1565,5 @@ venv\Scripts\python seed.py
 
 ---
 
-*Documentazione MedInventory v2.9.2*
+*Documentazione MedInventory v2.9.3*
 *Studio Bergamaschi*

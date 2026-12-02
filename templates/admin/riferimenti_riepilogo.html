@@ -11,7 +11,7 @@
 </div>
 
 {% if scartate %}
-<div class="alert alert-info">{{ scartate }} riferimenti non sono più mancanti o sono cambiati: esclusi.</div>
+<div class="alert alert-info">{% if scartate == 1 %}1 riferimento non è più mancante o è cambiato: escluso.{% else %}{{ scartate }} riferimenti non sono più mancanti o sono cambiati: esclusi.{% endif %}</div>
 {% endif %}
 
 <form method="POST" action="{{ url_for('admin.riferimenti_rimuovi') }}">
