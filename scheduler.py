@@ -4,6 +4,7 @@ Runs periodic tasks in a background thread:
 - Email monitoring (every N minutes, configurable)
 - Expired session cleanup (every hour)
 - Automatic backup (weekly, Sunday 03:00)
+- Diagnosi notturna (dalle 02:00, una volta per notte)
 """
 
 import os
@@ -76,6 +77,14 @@ class BackgroundScheduler:
                 # impianti_avvisi_inviati impedisce i doppioni, quindi ogni ora
                 # successiva e' un tentativo ripetuto gratis se l'SMTP era giu'.
                 'func': self._send_impianti_alerts,
+                'interval': 3600,
+                'last_run': 0,
+            },
+            {
+                'name': 'diagnosi_notturna',
+                # Ogni ora: stato_sistema.notturna_dovuta decide se e' la volta
+                # buona (dalle 02:00, una per notte, recupero all'avvio).
+                'func': self._diagnosi_notturna,
                 'interval': 3600,
                 'last_run': 0,
             },
@@ -539,6 +548,78 @@ class BackgroundScheduler:
             logger.info("Backup settimanale completato.")
         except Exception as e:
             logger.error(f"Errore backup settimanale: {e}")
+
+
+    def _diagnosi_notturna(self):
+        """Diagnosi su file e mail ai superadmin solo per errori nuovi.
+
+        Un guasto qui non deve mai fermare il ciclo dello scheduler: si logga
+        e si riprova all'ora successiva.
+        """
+        try:
+            self._diagnosi_notturna_inner()
+        except Exception as e:
+            logger.error(f"Errore diagnosi notturna: {e}")
+
+    def _diagnosi_notturna_inner(self):
+        import stato_sistema
+        from email.mime.text import MIMEText
+
+        adesso = datetime.now()
+        percorso = stato_sistema.percorso_stato(self.app.config['DATABASE_PATH'])
+        if not stato_sistema.notturna_dovuta(stato_sistema.leggi_stato(percorso), adesso):
+            return
+
+        config = self.app.config['APP_CONFIG']
+        esito = stato_sistema.esegui_diagnosi(
+            self.app.config['DATABASE_PATH'], config,
+            uploads_path=self.app.config['UPLOADS_PATH'],
+            backups_path=self.app.config['BACKUPS_PATH'],
+            origine='notturna', adesso=adesso)
+        stato_sistema.salva_esito(percorso, esito)
+        logger.info(f"Diagnosi notturna: {esito['errori']} errori, "
+                    f"{esito['avvisi']} avvisi.")
+
+        impronta = stato_sistema.impronta_errori(esito)
+        stato_corrente = stato_sistema.leggi_stato(percorso)
+        if impronta is None:
+            # Notte pulita: azzera l'impronta, cosi' un problema che ritorna
+            # viene notificato di nuovo.
+            if (stato_corrente.get('notifica') or {}).get('impronta') is not None:
+                stato_sistema.segna_notifica(percorso, None)
+            return
+        if not stato_sistema.da_notificare(stato_corrente, esito):
+            return
+        if not self._config_smtp()['host']:
+            logger.warning("SMTP di sistema non configurato: diagnosi notturna "
+                           "non notificata.")
+            return
+
+        conn = sqlite3.connect(self.app.config['DATABASE_PATH'])
+        try:
+            indirizzi = stato_sistema.destinatari(conn, bool(config.get('single_struttura')))
+        finally:
+            conn.close()
+        if not indirizzi:
+            logger.error("Diagnosi notturna con errori ma nessun destinatario.")
+            return
+
+        oggetto, testo = stato_sistema.componi_mail(esito)
+        falliti = []
+        raggiunti = []
+        for indirizzo in indirizzi:
+            # Messaggio nuovo per indirizzo: posta.invia() scrive gli header e
+            # riusare lo stesso oggetto li duplicherebbe (vedi
+            # _send_impianti_alerts).
+            msg = MIMEText(testo, 'plain', 'utf-8')
+            msg['Subject'] = oggetto
+            (raggiunti if invia(config, indirizzo, msg) else falliti).append(indirizzo)
+        if falliti:
+            logger.error(f"Mail di diagnosi notturna non partita per {falliti}")
+        # Si segna solo dopo un invio riuscito: se nessuno e' partito la notte
+        # dopo si ritenta.
+        if raggiunti:
+            stato_sistema.segna_notifica(percorso, impronta)
 
 
 # Global scheduler instance
