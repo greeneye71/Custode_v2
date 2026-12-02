@@ -141,9 +141,12 @@ def _sezione_uploads(conn, config, radice):
         orfani, byte_orfani = pulisci_uploads.trova_orfani(percorso, referenziati)
         sezione['orfani'] = len(orfani)
         sezione['byte_orfani'] = byte_orfani
+        # Elenco dal modulo dedicato: confronta il percorso con le maiuscole
+        # originali (referenziati e' in minuscolo, giusto per gli orfani,
+        # sbagliato per l'esistenza su un filesystem case-sensitive).
+        import allegati_mancanti
         sezione['mancanti'] = sorted(
-            r for r in referenziati
-            if not os.path.exists(os.path.join(percorso, r)))
+            m.percorso for m in allegati_mancanti.trova_mancanti(conn, percorso))
     except Exception as e:
         # ColonnaMancante su schema vecchio: il conteggio dei file resta
         # valido, l'analisi degli orfani no. Dichiararla impossibile e'

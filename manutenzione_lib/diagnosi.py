@@ -204,7 +204,7 @@ def controllo_uploads(conn, config, fotografia):
         return Esito('avviso', 'Allegati mancanti sul disco',
                      f"{len(sezione['mancanti'])} righe puntano a file che non "
                      f"ci sono, la prima e' {sezione['mancanti'][0]}",
-                     'Ripristina un backup, o rimuovi i riferimenti dalle schede')
+                     'Ripristina un backup, oppure Amministrazione > Stato del sistema > Rimuovi riferimenti')
     if sezione.get('orfani'):
         return Esito('avviso', 'File orfani',
                      f"{sezione['orfani']} file che nessuna riga referenzia",

@@ -5,6 +5,7 @@ non si influenzano fra loro e non toccano i dati reali dello sviluppatore.
 """
 import copy
 import os
+import sqlite3
 import sys
 
 import pytest
@@ -89,3 +90,34 @@ def pdf_verifiche_sintetico(tmp_path):
     percorso = tmp_path / 'verifiche_sintetiche.pdf'
     pdf.output(str(percorso))
     return str(percorso)
+
+
+@pytest.fixture
+def conn(app):
+    """Connessione grezza al database di prova.
+
+    Passa dalla fixture 'app' perche' e' create_app() ad applicare lo schema,
+    ma poi lavora in sqlite3 puro: i moduli di manutenzione_lib/ non conoscono
+    Flask, e i test devono esercitarli come li esercita manutenzione.py.
+    """
+    c = sqlite3.connect(app.config['DATABASE_PATH'])
+    c.row_factory = sqlite3.Row
+    c.execute('PRAGMA foreign_keys = ON')
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def scenario_base(conn):
+    """Struttura 'Alfa' con una divisione: punto di partenza degli scenari.
+
+    Condivisa dai test che costruiscono dati su una struttura (allegati,
+    stato del sistema): ciascuno aggiunge le righe che gli servono.
+    Ritorna {'struttura_id': ..., 'divisione_id': ...}.
+    """
+    sid = conn.execute("INSERT INTO strutture (nome, codice) VALUES ('Alfa', 'alfa')").lastrowid
+    did = conn.execute(
+        "INSERT INTO divisioni (nome, codice, struttura_id) VALUES ('Reparto', 'REP', ?)",
+        (sid,)).lastrowid
+    conn.commit()
+    return {'struttura_id': sid, 'divisione_id': did}

@@ -13,21 +13,6 @@ from manutenzione_lib import stato, tui
 from manutenzione_lib import utenti as mutenti
 
 
-@pytest.fixture
-def conn(app):
-    """Connessione grezza al database di prova.
-
-    Passa dalla fixture 'app' perche' e' create_app() ad applicare lo schema,
-    ma poi lavora in sqlite3 puro: i moduli di manutenzione_lib/ non conoscono
-    Flask, e i test devono esercitarli come li esercita manutenzione.py.
-    """
-    c = sqlite3.connect(app.config['DATABASE_PATH'])
-    c.row_factory = sqlite3.Row
-    c.execute('PRAGMA foreign_keys = ON')
-    yield c
-    c.close()
-
-
 def _struttura(conn, nome='Casa di Cura Alfa'):
     codice = nome.lower().replace(' ', '-')[:20]
     cur = conn.execute("INSERT INTO strutture (nome, codice) VALUES (?, ?)",
