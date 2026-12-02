@@ -802,7 +802,8 @@ def _chiama_ia(cfg_ia, sistema, testo_utente, *, modello, max_tokens,
     """Una chiamata al provider di `cfg_ia` (dict di _get_ai_config).
 
     Restituisce una RispostaIA. Solleva RispostaTroncata se il modello ha
-    esaurito max_tokens, l'errore httpx originale se i tentativi non bastano,
+    esaurito max_tokens, ErroreReteIA se timeout o connessione falliscono
+    anche dopo i tentativi, ErroreProviderIA per una risposta HTTP di errore,
     ValueError se l'URL locale non e' ammesso.
     """
     provider = cfg_ia.get('provider')

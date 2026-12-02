@@ -4,7 +4,7 @@ This file provides guidance to coding agents working in this repository.
 
 ## Project Overview
 
-**MedInventory v2.9.1** (Custode_v2) — Italian-language web application for managing medical devices (*apparecchi elettromedicali*) in healthcare facilities. Multi-tenant: one deployment hosts several *strutture* (facilities), each with its own divisions, users, data and AI configuration. Built for Windows LAN deployment by Studio Bergamaschi.
+**MedInventory v2.9.2** (Custode_v2) — Italian-language web application for managing medical devices (*apparecchi elettromedicali*) in healthcare facilities. Multi-tenant: one deployment hosts several *strutture* (facilities), each with its own divisions, users, data and AI configuration. Built for Windows LAN deployment by Studio Bergamaschi.
 
 **Stack:** Flask 3.x + SQLite3 + HTMX + Bootstrap 5 + AI (Anthropic Claude / Google Gemini / OpenAI / Ollama / LM Studio)
 
@@ -148,7 +148,7 @@ not be able to widen it.
 ### Services
 | File | Responsibility |
 |------|---------------|
-| `ai_service.py` | AI provider abstraction: text extraction + structured JSON parsing, per-struttura config resolution. Every provider call goes through the single core `_chiama_ia` over `httpx` (retry, timeouts, no SDK: the `anthropic` package is gone). Also the model-capability map (`capacita_modello`: reads PDF / text only, decides whether a scanned PDF can be sent) and the model catalogue helpers (`leggi_catalogo`, `cataloghi_per_pagina`) |
+| `ai_service.py` | AI provider abstraction: text extraction + structured JSON parsing, per-struttura config resolution. Every provider call goes through the single core `_chiama_ia` over `httpx` (retry, timeouts, readable network errors via `ErroreReteIA`, no SDK: the `anthropic` package is gone). Also the model-capability map (`capacita_modello`: reads PDF / text only, decides whether a scanned PDF can be sent) and the model catalogue helpers (`leggi_catalogo`, `cataloghi_per_pagina`) |
 | `schema_ia.py` | DDL of `uso_ia_principale` and `strutture.ia_principale_consentita`; Flask-free like `schema_impianti.py`, shared by `models.apply_schema_updates()` and `migrate.py` |
 | `email_monitor.py` | IMAP polling, PDF extraction, AI parsing of maintenance reports |
 | `scheduler.py` | Background daemon: email checks, session cleanup, auto-backups, deadline digests, scheduled PDF reports |

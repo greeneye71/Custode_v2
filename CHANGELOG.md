@@ -6,7 +6,32 @@ Versioning basato su [Semantic Versioning](https://semver.org/lang/it/).
 
 ---
 
-## [Non rilasciato]
+## [2.9.2] - 2026-12-02
+
+Correzioni sulla gestione dei modelli IA e sulle risposte di errore dei
+provider, piu' le ottimizzazioni dei file statici. Nessuna modifica allo
+schema (resta 291).
+
+### Correzioni
+
+- L'avviso "modello non verificato" per le email compare anche in
+  `errori_dettaglio`.
+- Budget di classificazione piu' ampio (16000 token) per i modelli che
+  ragionano, che prima esaurivano il limite prima di rispondere.
+- `_da_api` non finisce piu' nel JSON delle risposte di errore.
+- Fetcher dei cataloghi e `PROVIDER_CLOUD` espliciti e pubblici, senza
+  `globals()`.
+- "Test & Salva" della struttura rifiuta (400) un modello ereditato dalla
+  configurazione di sistema che appartiene a un'altra famiglia di provider.
+- Errori di rete leggibili: "Il provider X non risponde (timeout | connessione
+  non riuscita)", senza URL (`ErroreReteIA`).
+- Docstring di `_salva_modelli_struttura` e di `_chiama_ia` corrette.
+
+### Test
+
+- Il test della versione di `config.json` non dipende piu' dal file locale:
+  il riallineamento e' provato su una cartella temporanea.
+
 
 ### Prestazioni
 
@@ -59,8 +84,9 @@ aggiornamento non cambia.
 ### Robustezza
 
 - Una sola funzione di chiamata (`_chiama_ia`) per tutti i provider, con
-  nuovo tentativo, timeout di 180 s (cloud) e 300 s (locale) e un secondo
-  tentativo su `ReadTimeout`.
+  fino a 3 nuovi tentativi (attese di 2, 6 e 15 s) per gli errori transitori e
+  un solo nuovo tentativo per il timeout di lettura, timeout di 180 s (cloud)
+  e 300 s (locale).
 - La configurazione IA si risolve una volta per analisi; il testo troppo
   lungo non viene piu' troncato in silenzio; gli errori di lettura dei PDF
   risalgono fino all'utente.

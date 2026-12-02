@@ -300,7 +300,6 @@ Dipendenze dirette:
 | Pacchetto | Versione | Utilizzo |
 |---|---|---|
 | flask | >= 3.0, < 4.0 | Framework web |
-| anthropic | >= 0.40, < 1.0 | API Claude (AI) |
 | openpyxl | >= 3.1, < 4.0 | Lettura/scrittura Excel |
 | fpdf2 | >= 2.8, < 3.0 | Generazione PDF |
 | pdfplumber | >= 0.11, < 0.12 | Estrazione testo da PDF |
@@ -1539,5 +1538,5 @@ venv\Scripts\python seed.py
 
 ---
 
-*Documentazione MedInventory v2.9.1*
+*Documentazione MedInventory v2.9.2*
 *Studio Bergamaschi*

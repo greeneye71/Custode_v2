@@ -1182,9 +1182,9 @@ def test_colonne_file_import_include_gli_impianti():
 def test_versione_allineata():
     import json
     with open('config.example.json', encoding='utf-8') as f:
-        assert json.load(f)['version'] == '2.9.1'
+        assert json.load(f)['version'] == '2.9.2'
     import app as modulo_app
-    assert modulo_app.APP_VERSION == '2.9.1'
+    assert modulo_app.APP_VERSION == '2.9.2'
 
 
 def test_la_2_9_0_non_alza_la_versione_dello_schema():
