@@ -18,6 +18,12 @@
     </div>
 </div>
 
+{% if import_rec.stato == 'completed' and import_rec.errori_dettaglio %}
+<div class="alert alert-warning">
+    <i class="bi bi-exclamation-triangle me-2"></i>{{ import_rec.errori_dettaglio }}
+</div>
+{% endif %}
+
 <form method="POST" action="{{ url_for('import.esegui', id=import_rec.id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="card mb-3">

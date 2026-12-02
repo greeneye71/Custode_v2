@@ -18,6 +18,7 @@ import csv
 import io
 import os
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Optional
@@ -300,10 +301,7 @@ def _attendi(secondi):
 def _parametri_openai(modello, max_tokens):
     """I modelli di ragionamento OpenAI (o1/o3/o4..., gpt-5*) rifiutano
     `max_tokens` e una `temperature` diversa da quella di default."""
-    nome = (modello or '').lower()
-    ragionamento = nome.startswith('gpt-5') or (
-        len(nome) > 1 and nome[0] == 'o' and nome[1].isdigit())
-    if ragionamento:
+    if _openai_ragiona(modello):
         return {'max_completion_tokens': max_tokens}
     return {'max_tokens': max_tokens, 'temperature': 0.1}
 
@@ -343,6 +341,12 @@ def _richiesta_anthropic(cfg_ia, sistema, testo_utente, modello, max_tokens, pdf
         'system': sistema,
         'messages': [{'role': 'user', 'content': contenuto}],
     }
+    # Claude 5.x ragiona di default (Opus 5.5 e Haiku 5.5 a effort medium,
+    # Sonnet 5.5 a high): per un'estrazione basta low, e il ragionamento non
+    # si mangia il limite di uscita. Campo GA, nessun header beta; Haiku 4.5
+    # lo rifiuterebbe, per questo solo sui modelli che ragionano di default.
+    if _claude_ragiona_di_default(modello):
+        corpo['output_config'] = {'effort': 'low'}
     headers = _intestazioni_json(**{'x-api-key': cfg_ia.get('api_key') or '',
                                     'anthropic-version': _ANTHROPIC_VERSION})
     return _ANTHROPIC_API_URL, headers, corpo
@@ -463,6 +467,131 @@ _PROVIDER_CLOUD = {
 }
 
 
+# --- capacita' dei modelli --------------------------------------------------
+#
+# Che cosa sa fare un modello con un PDF fatto di immagini, e quanto spazio di
+# uscita gli serve. La mappa non toglie mai un modello dagli elenchi: decide
+# solo come trattare un PDF senza testo e quanti token concedere all'analisi.
+
+LEGGE_PDF = 'legge PDF'
+SOLO_TESTO = 'solo testo'
+NON_VERIFICATO = 'non verificato'
+
+# Per provider, il primo prefisso che combacia vince; nessuno -> non verificato.
+_CAPACITA = {
+    'anthropic': [('claude-', LEGGE_PDF)],
+    'gemini':    [('gemini-', LEGGE_PDF)],
+    'openai':    [('gpt-4o', LEGGE_PDF), ('gpt-4.1', LEGGE_PDF), ('gpt-5', LEGGE_PDF),
+                  ('gpt-3.5', SOLO_TESTO), ('gpt-4-', SOLO_TESTO)],
+}
+
+
+def capacita_modello(provider, modello):
+    """LEGGE_PDF, SOLO_TESTO o NON_VERIFICATO. I provider locali ricevono
+    sempre testo: _richiesta_locale non manda PDF."""
+    if provider not in _PROVIDER_CLOUD:
+        return SOLO_TESTO
+    nome = (modello or '').lower()
+    if nome:
+        for prefisso, capacita in _CAPACITA.get(provider, []):
+            if nome.startswith(prefisso):
+                return capacita
+    return NON_VERIFICATO
+
+
+def modello_effettivo(cfg_ia, modello):
+    """Il modello che riceve davvero la chiamata: per i provider locali e'
+    `local_model`, qualunque sia il modello di import o email."""
+    if cfg_ia.get('provider') in _PROVIDER_CLOUD:
+        return modello
+    return cfg_ia.get('local_model') or modello
+
+
+def messaggio_pdf_scansionato(modello):
+    return f"il modello {modello} non legge PDF scansionati: sceglierne uno 'legge PDF'"
+
+
+def avviso_pdf_non_verificato(modello):
+    return (f"modello {modello} non verificato per i PDF scansionati: "
+            "controllare i dati estratti")
+
+
+def capacita_pdf(cfg_ia, *modelli):
+    """(capacita', modello) per un PDF senza testo analizzato con `modelli`,
+    nell'ordine in cui verranno chiamati: il primo "solo testo" blocca, poi
+    il primo "non verificato" avvisa, altrimenti (LEGGE_PDF, None)."""
+    provider = cfg_ia.get('provider')
+    effettivi = []
+    for m in modelli:
+        m = modello_effettivo(cfg_ia, m)
+        if m not in effettivi:
+            effettivi.append(m)
+    for cercata in (SOLO_TESTO, NON_VERIFICATO):
+        for m in effettivi:
+            if capacita_modello(provider, m) == cercata:
+                return cercata, m
+    return LEGGE_PDF, None
+
+
+def _claude_ragiona_di_default(modello):
+    """Claude 5.x (e Fable/Mythos) pensano anche senza `thinking` nella
+    richiesta; i 4.x no, e Haiku 4.5 rifiuta `effort`."""
+    nome = (modello or '').lower()
+    if nome.startswith(('claude-fable', 'claude-mythos')):
+        return True
+    m = re.match(r'claude-(?:opus|sonnet|haiku)-(\d+)', nome)
+    return bool(m) and int(m.group(1)) >= 5
+
+
+def _openai_ragiona(modello):
+    nome = (modello or '').lower()
+    return nome.startswith('gpt-5') or (
+        len(nome) > 1 and nome[0] == 'o' and nome[1].isdigit())
+
+
+def _gemini_ragiona(modello):
+    """Gemini 2.5 e successivi pensano di default; ai 2.5 Flash si manda
+    thinkingBudget 0 (vedi _thinking_gemini), quindi non contano."""
+    nome = (modello or '').lower()
+    if _thinking_gemini(nome) is not None:
+        return False
+    m = re.match(r'gemini-(\d+)(?:\.(\d+))?', nome)
+    if not m:
+        return False
+    return (int(m.group(1)), int(m.group(2) or 0)) >= (2, 5)
+
+
+def ragiona_di_default(provider, modello):
+    """True se il modello spende token di ragionamento senza che la
+    richiesta lo chieda: vanno lasciati nel limite di uscita."""
+    if provider == 'anthropic':
+        return _claude_ragiona_di_default(modello)
+    if provider == 'openai':
+        return _openai_ragiona(modello)
+    if provider == 'gemini':
+        return _gemini_ragiona(modello)
+    return False
+
+
+# Il limite di uscita conta anche il ragionamento: con 8192/4096 i modelli
+# che pensano di default troncavano l'analisi. 16000 sta nel timeout cloud di
+# 180 s anche a ~90 token/s, ed e' un tetto: un modello che finisce prima non
+# lo spende.
+_MAX_TOKENS_ANALISI_RAGIONAMENTO = 16000
+
+
+def budget_analisi(provider, modello, base):
+    """max_tokens di un'analisi: `base` (8192 inventario, 4096 verbali e
+    verifiche), alzato per i modelli che ragionano di default."""
+    if ragiona_di_default(provider, modello):
+        return max(base, _MAX_TOKENS_ANALISI_RAGIONAMENTO)
+    return base
+
+
+def _budget(cfg_ia, modello, base):
+    return budget_analisi(cfg_ia.get('provider'), modello, base)
+
+
 # --- invio con retry -------------------------------------------------------
 
 def _ritentabile(errore):
@@ -512,7 +641,7 @@ def _chiama_ia(cfg_ia, sistema, testo_utente, *, modello, max_tokens,
     else:
         # ollama, lmstudio, openai_compatible: il modello e' quello locale
         costruisci, estrai = _richiesta_locale, _estrai_openai
-        modello = cfg_ia.get('local_model') or modello
+        modello = modello_effettivo(cfg_ia, modello)
     if timeout is None:
         timeout = _TIMEOUT_CLOUD if provider in _PROVIDER_CLOUD else _TIMEOUT_LOCALE
 
@@ -583,26 +712,19 @@ def _chiama_contando(cfg_ia, sistema, testo_utente, modello, max_tokens, uso,
 
 
 def _chiama_con_pdf(cfg_ia, sistema, istruzione, pdf_path, modello, max_tokens, uso):
-    """Chiamata su un PDF: i provider cloud lo leggono direttamente, a quelli
-    locali si manda il testo estratto."""
-    if cfg_ia.get('provider') in _PROVIDER_CLOUD:
+    """Chiamata su un PDF: se il modello lo legge (o non e' verificato) lo
+    riceve intero, altrimenti riceve il testo estratto; senza testo, cioe' un
+    PDF scansionato, solleva un errore che nomina il modello usato."""
+    effettivo = modello_effettivo(cfg_ia, modello)
+    if capacita_modello(cfg_ia.get('provider'), effettivo) != SOLO_TESTO:
         return _chiama_contando(cfg_ia, sistema, istruzione, modello, max_tokens,
                                 uso, pdf_path=pdf_path)
     testo = extract_from_pdf(pdf_path)
     if len(testo.strip()) < 20:
-        raise ValueError(
-            "Il PDF è scansionato (immagine) e il provider AI locale non supporta "
-            "l'analisi diretta di PDF. Utilizzare Anthropic, Gemini o OpenAI."
-        )
+        raise ValueError(messaggio_pdf_scansionato(effettivo))
     _controlla_lunghezza(testo)
     return _chiama_contando(cfg_ia, sistema, f"{istruzione}\n\n{testo}", modello,
                             max_tokens, uso)
-
-
-def is_anthropic_provider(config=None, struttura_id=None):
-    """Check if the current AI provider is Anthropic."""
-    ai_cfg = _get_ai_config(config, struttura_id)
-    return ai_cfg['provider'] == 'anthropic'
 
 
 # Stesso messaggio per import, thread e email: per la struttura spenta l'IA
@@ -887,7 +1009,7 @@ def analyze_inventory_with_ai(text, cfg_ia, modello, *, uso=None):
     risposta = _chiama_contando(
         cfg_ia, INVENTORY_SYSTEM_PROMPT,
         f"Analizza il seguente inventario ed estrai i dati degli apparecchi:\n\n{text}",
-        modello, 8192, uso)
+        modello, _budget(cfg_ia, modello, 8192), uso)
     return _elenco(risposta.testo)
 
 
@@ -896,7 +1018,7 @@ def analyze_inventory_from_pdf_document(filepath, cfg_ia, modello, *, uso=None):
     risposta = _chiama_con_pdf(
         cfg_ia, INVENTORY_SYSTEM_PROMPT,
         "Analizza questo inventario ed estrai i dati degli apparecchi.",
-        filepath, modello, 8192, uso)
+        filepath, modello, _budget(cfg_ia, modello, 8192), uso)
     return _elenco(risposta.testo)
 
 
@@ -910,7 +1032,7 @@ def parse_verbale_with_ai(pdf_text, cfg_ia, modello, *, uso=None):
     risposta = _chiama_contando(
         cfg_ia, VERBALE_SYSTEM_PROMPT,
         f"Analizza il seguente verbale di manutenzione:\n\n{pdf_text}",
-        modello, 4096, uso)
+        modello, _budget(cfg_ia, modello, 4096), uso)
     return _elenco(risposta.testo)
 
 
@@ -919,7 +1041,7 @@ def parse_verbale_from_pdf_document(filepath, cfg_ia, modello, *, uso=None):
     risposta = _chiama_con_pdf(
         cfg_ia, VERBALE_SYSTEM_PROMPT,
         "Analizza questo verbale di manutenzione ed estrai tutti gli interventi presenti.",
-        filepath, modello, 4096, uso)
+        filepath, modello, _budget(cfg_ia, modello, 4096), uso)
     return _elenco(risposta.testo)
 
 
@@ -934,7 +1056,7 @@ def analyze_verifiche_with_ai(text, cfg_ia, modello, *, uso=None):
         cfg_ia, VERIFICA_BATCH_SYSTEM_PROMPT,
         "Analizza il seguente documento ed estrai i dati delle verifiche di "
         f"sicurezza elettrica:\n\n{text}",
-        modello, 4096, uso)
+        modello, _budget(cfg_ia, modello, 4096), uso)
     return _elenco(risposta.testo)
 
 
@@ -943,7 +1065,7 @@ def analyze_verifiche_from_pdf_document(filepath, cfg_ia, modello, *, uso=None):
     risposta = _chiama_con_pdf(
         cfg_ia, VERIFICA_BATCH_SYSTEM_PROMPT,
         "Analizza questo rapporto ed estrai i dati delle verifiche di sicurezza elettrica.",
-        filepath, modello, 4096, uso)
+        filepath, modello, _budget(cfg_ia, modello, 4096), uso)
     return _elenco(risposta.testo)
 
 

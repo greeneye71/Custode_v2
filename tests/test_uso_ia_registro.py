@@ -280,10 +280,14 @@ def test_token_none_restano_null(app, scenario, ia, pdf_verifiche_sintetico):
 
 
 def test_analisi_non_partita_nessuna_riga(app, scenario, ia, tmp_path):
-    """PDF illeggibile: nessuna chiamata, nessuna riga."""
+    """PDF illeggibile con un provider locale (principale anch'esso): nessuna
+    chiamata, nessuna riga. Con un provider cloud il PDF andrebbe al modello
+    per la via nativa, e la chiamata ci sarebbe."""
     rotto = tmp_path / 'rotto.pdf'
     rotto.write_bytes(b'%PDF-1.4 rotto')
-    iid = _esegui_import(app, scenario, str(rotto), 'pdf')
+    locale = dict(CFG_PRINCIPALE, provider='ollama',
+                  local_base_url='http://127.0.0.1:11434', local_model='llama3')
+    iid = _esegui_import(app, scenario, str(rotto), 'pdf', cfg_ia=locale)
     assert _stato_import(app, iid) == 'failed'
     assert ia.chiamate == [] and _righe(app) == []
 

@@ -142,7 +142,9 @@ def test_extract_from_pdf_propaga(tmp_path):
 def test_pdf_illeggibile_import_fallito_col_motivo(app, scenario, ia, tmp_path):
     rotto = tmp_path / 'r.pdf'
     rotto.write_bytes(b'%PDF-1.4 rotto')
-    iid = _esegui_import(app, scenario, str(rotto), 'pdf')
+    # Provider locale: nessuna via nativa. Il fallback dei provider cloud e'
+    # in test_capacita_modello.
+    iid = _esegui_import(app, scenario, str(rotto), 'pdf', cfg_ia=CFG_LOCALE)
     riga, _ = _record(app, iid)
     assert riga['stato'] == 'failed'
     assert riga['errori_dettaglio'].startswith('PDF illeggibile: ')
@@ -309,7 +311,7 @@ def test_email_pdf_illeggibile_registrato_come_fallito(app, scenario, ia, monkey
     os.makedirs(uploads_dir, exist_ok=True)
 
     email_monitor._process_email(
-        _Casella(msg.as_bytes()), b'1', scenario['divisione'], CFG_ANTHROPIC,
+        _Casella(msg.as_bytes()), b'1', scenario['divisione'], CFG_LOCALE,
         uploads_dir, app.config['DATABASE_PATH'], 'casella@i.it',
         app_config={'single_struttura': False}, struttura_id=scenario['struttura'])
 

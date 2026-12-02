@@ -421,34 +421,71 @@ def _classifica_e_analizza(import_id, filepath, ext, orig_name, safe_name, divis
                            cfg_ia, timestamp, user_id, remote_addr, uploads_path,
                            struttura_id, uso):
     """Estrazione del testo, classificazione e analisi del documento."""
-    from ai_service import (
-        extract_text_from_file,
-        classify_document_type, classify_document_type_from_pdf,
-    )
+    from ai_service import extract_text_from_file, capacita_pdf, SOLO_TESTO
+    errore_pdf = None
     try:
         text = extract_text_from_file(filepath, ext)
     except Exception as e:
         if ext != 'pdf':
             raise
-        # Un PDF che non si apre non e' un PDF scansionato: dirlo
-        # invece di mandarlo all'AI come immagine.
-        _fallisci_import(import_id, f'PDF illeggibile: {e}'[:1000])
+        # Un PDF che pdfplumber non apre puo' ancora leggerlo un modello
+        # cloud, che lo riceve intero; un provider locale o un modello
+        # "solo testo" no.
+        if capacita_pdf(cfg_ia, cfg_ia['model_email'], cfg_ia['model_import'])[0] == SOLO_TESTO:
+            _fallisci_import(import_id, f'PDF illeggibile: {e}'[:1000])
+            return
+        logger.warning('Import %s: PDF illeggibile per l\'estrazione del testo (%s): '
+                       'si prova la lettura diretta del modello', import_id, e)
+        errore_pdf, text = e, ''
+    if errore_pdf is None:
+        _analizza_estratto(import_id, filepath, ext, text, orig_name, safe_name,
+                           divisione_id, cfg_ia, timestamp, user_id, remote_addr,
+                           uploads_path, struttura_id, uso)
         return
+    # Via nativa su un PDF illeggibile: se fallisce anche questa, il motivo
+    # dice tutte e due le cose.
+    prefisso = f'PDF illeggibile: {errore_pdf}; lettura diretta non riuscita: '
+    try:
+        _analizza_estratto(import_id, filepath, ext, text, orig_name, safe_name,
+                           divisione_id, cfg_ia, timestamp, user_id, remote_addr,
+                           uploads_path, struttura_id, uso, prefisso_errore=prefisso)
+    except Exception as e:
+        raise ValueError(f'{prefisso}{e}') from e
+
+
+def _analizza_estratto(import_id, filepath, ext, text, orig_name, safe_name,
+                       divisione_id, cfg_ia, timestamp, user_id, remote_addr,
+                       uploads_path, struttura_id, uso, prefisso_errore=''):
+    from ai_service import (
+        classify_document_type, classify_document_type_from_pdf,
+        capacita_pdf, messaggio_pdf_scansionato, avviso_pdf_non_verificato,
+        SOLO_TESTO, NON_VERIFICATO,
+    )
     is_scanned = not text or len(text.strip()) < 10
 
     classify_model = cfg_ia['model_email']
     if is_scanned and ext == 'pdf':
-        if cfg_ia['provider'] != 'anthropic':
-            _fallisci_import(
-                import_id, 'PDF scansionato non supportato con provider AI locale.')
+        # Il PDF scansionato lo leggono classificazione e analisi: un modello
+        # "solo testo" non ne caverebbe nulla, uno non verificato forse.
+        capacita, modello = capacita_pdf(cfg_ia, classify_model, cfg_ia['model_import'])
+        if capacita == SOLO_TESTO:
+            _fallisci_import(import_id, messaggio_pdf_scansionato(modello))
             return
+        if capacita == NON_VERIFICATO:
+            avviso = avviso_pdf_non_verificato(modello)
+            logger.warning('Import %s: %s', import_id, avviso)
+            # Non blocca: resta nel record e si vede nell'anteprima. Un
+            # fallimento successivo lo sovrascrive col suo motivo.
+            execute("UPDATE import_history SET errori_dettaglio=? WHERE id=?",
+                    (avviso, import_id))
         doc_type = classify_document_type_from_pdf(
             filepath, cfg_ia, classify_model, uso=uso)
     else:
         doc_type = classify_document_type(text, cfg_ia, classify_model, uso=uso)
 
     if doc_type not in ('inventario', 'verbale_manutenzione', 'verifica_elettrica'):
-        _fallisci_import(import_id, 'Tipo documento non riconosciuto dall\'AI.')
+        _fallisci_import(import_id,
+                         f"{prefisso_errore}Tipo documento non riconosciuto dall'AI.")
         return
 
     execute("UPDATE import_history SET tipo_import=? WHERE id=?",
@@ -511,7 +548,13 @@ def _analizza_documento(analizza_testo, analizza_pdf, riga_errore, campo_messagg
             item['_pagina'] = 0
         return items
 
-    if get_pdf_page_count(filepath) <= 1:
+    try:
+        pagine = get_pdf_page_count(filepath)
+    except Exception:
+        # PDF che pdfplumber non apre (vedi _classifica_e_analizza): non si
+        # divide, il modello cloud lo riceve intero.
+        pagine = 1
+    if pagine <= 1:
         items, _ = analizza_testo_o_pdf(analizza_testo, analizza_pdf, text, filepath,
                                         is_scanned, cfg_ia, model, uso=uso)
         for item in items:

@@ -236,6 +236,7 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
         pdf_path = None
         uso = None
         import_id = None
+        errore_pdf = None
         try:
             # Save PDF to disk con nome sicuro (previene path traversal)
             safe_base = secure_filename(att.get('filename', '') or 'allegato.pdf')
@@ -250,21 +251,40 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
                 f.write(att['data'])
 
             # Testo vuoto = PDF scansionato. Un'eccezione = PDF illeggibile:
-            # finisce nel record 'failed' qui sotto con il suo motivo, invece
-            # di passare per un'immagine da mandare all'AI.
+            # un provider cloud lo riceve comunque intero (via nativa), con
+            # un warning; un provider locale no, e il record e' 'failed'.
             try:
                 pdf_text = ai_service.extract_from_pdf(pdf_path)
             except Exception as pdfplumber_err:
-                raise ValueError(f"PDF illeggibile: {pdfplumber_err}") from pdfplumber_err
+                # Senza via nativa (provider locale o modello "solo testo")
+                # non c'e' altro da tentare.
+                if ai_service.capacita_modello(
+                        cfg_ia.get('provider'),
+                        ai_service.modello_effettivo(cfg_ia, cfg_ia['model_email'])
+                ) == ai_service.SOLO_TESTO:
+                    raise ValueError(f"PDF illeggibile: {pdfplumber_err}") from pdfplumber_err
+                errore_pdf = pdfplumber_err
+                pdf_text = ''
+                logger.warning("PDF illeggibile per l'estrazione del testo: %s (%s): "
+                               "si prova la lettura diretta del modello",
+                               att['filename'], type(pdfplumber_err).__name__)
             scanned_pdf = len(pdf_text.strip()) < 20
             ai_model = cfg_ia['model_email']
             uso = ai_service.UsoIA()
 
+            capacita, modello_pdf = ai_service.LEGGE_PDF, None
             if scanned_pdf:
                 logger.info(f"PDF scansionato rilevato: {att['filename']} - analisi diretta del PDF")
+                capacita, modello_pdf = ai_service.capacita_pdf(cfg_ia, ai_model)
+                if capacita == ai_service.NON_VERIFICATO:
+                    logger.warning('%s: %s', att['filename'],
+                                   ai_service.avviso_pdf_non_verificato(modello_pdf))
 
-            # Classifica tipo documento
-            if scanned_pdf:
+            # Classifica tipo documento. Un modello "solo testo" non legge un
+            # PDF scansionato: nessuna chiamata, il documento va in coda.
+            if capacita == ai_service.SOLO_TESTO:
+                doc_type = TIPO_NON_CLASSIFICATO
+            elif scanned_pdf:
                 doc_type = ai_service.classify_email_document_type_from_pdf_document(
                     pdf_path, cfg_ia, ai_model, uso=uso)
             else:
@@ -272,12 +292,30 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
                     pdf_text, cfg_ia, ai_model, uso=uso)
             logger.info(f"Tipo documento rilevato: {doc_type} per {att['filename']}")
 
+            # La classificazione del PDF ingoia gli errori: su un PDF
+            # illeggibile "non classificato" vuol dire che nemmeno il modello
+            # lo ha letto.
+            if errore_pdf is not None and doc_type == TIPO_NON_CLASSIFICATO:
+                raise ValueError('il modello non ha riconosciuto il documento')
+
             # M14: se il tipo non e' riconosciuto il documento non viene
             # importato come manutenzione "per default": finisce in coda,
             # da classificare a mano.
             errore_coda = 'In attesa di revisione manuale'
 
-            if doc_type == TIPO_NON_CLASSIFICATO:
+            if capacita == ai_service.SOLO_TESTO:
+                logger.info("PDF scansionato e modello %s solo testo: %s in coda",
+                            modello_pdf, att['filename'])
+                tipo_import_value = 'verbale_email'
+                apparecchio_id = None
+                ai_response = None
+                parsed_data_str = None
+                righe_preview = []
+                totale = 0
+                righe_imp = 0
+                errore_coda = ai_service.messaggio_pdf_scansionato(modello_pdf)
+
+            elif doc_type == TIPO_NON_CLASSIFICATO:
                 logger.info(
                     "Documento non classificato: %s messo in coda per revisione",
                     att['filename'])
@@ -483,11 +521,15 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
             tb = traceback.format_exc()
             err_safe = str(e).encode('ascii', errors='replace').decode('ascii')
             logger.error(f"Errore processando PDF {att['filename']}: {err_safe}\n{tb}")
+            errori = str(e)
+            if errore_pdf is not None:
+                # Anche la via nativa e' fallita: il motivo dice tutte e due.
+                errori = f"PDF illeggibile: {errore_pdf}; lettura diretta non riuscita: {e}"
             import_id = _save_email_import(
                 db_path, divisione_id, att['filename'],
                 f"{uploads_rel}/{safe_name}" if safe_name else '',
                 sender, subject,
-                stato='failed', errori=str(e),
+                stato='failed', errori=errori,
                 struttura_id=struttura_id
             )
 
