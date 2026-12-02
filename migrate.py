@@ -29,6 +29,8 @@ from schema_impianti import (
     SCHEMA_VERSION_IMPIANTI,
     tabelle_impianti_presenti,
 )
+# Parte IA dello schema (2.9.1), condivisa allo stesso modo.
+from schema_ia import SCHEMA_VERSION_IA, crea_tabelle_ia, tabelle_ia_presenti
 
 # Su Windows la console non è UTF-8: senza questo, stampare accenti o
 # caratteri di riquadro fa fallire lo script con UnicodeEncodeError
@@ -1210,6 +1212,22 @@ def _apply_v2_7(conn, config):
     ok(f'  Impianti: {applicate} istruzioni applicate, {saltate} già presenti')
 
 
+# ============================================================================
+# v2.9.1 — Provider IA principale: interruttore per struttura e registro d'uso
+# ============================================================================
+
+def _applied_v2_9_1(conn):
+    return tabelle_ia_presenti(conn)
+
+
+def _apply_v2_9_1(conn, config):
+    # Idempotente come in models.apply_schema_updates(): colonna aggiunta solo
+    # se manca, tabella e indice con IF NOT EXISTS.
+    crea_tabelle_ia(conn)
+    conn.commit()
+    ok('  IA: strutture.ia_principale_consentita e tabella uso_ia_principale presenti')
+
+
 # ---------------------------------------------------------------------------
 # Registro migrazioni in ordine
 # ---------------------------------------------------------------------------
@@ -1227,6 +1245,9 @@ MIGRATIONS = [
     Migration('v2.7',   SCHEMA_VERSION_IMPIANTI,
                              'Impianti: manutentori, impianti e tabelle figlie, vista prossime_scadenze_impianti',
                                                                                                           _applied_v2_7,   _apply_v2_7),
+    Migration('v2.9.1', SCHEMA_VERSION_IA,
+                             'IA: interruttore strutture.ia_principale_consentita, registro uso_ia_principale',
+                                                                                                          _applied_v2_9_1, _apply_v2_9_1),
 ]
 
 # ---------------------------------------------------------------------------
@@ -1239,8 +1260,10 @@ def describe_version(conn):
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
 
     if 'strutture' in tables and uv >= 200:
+        if _applied_v2_3(conn) and _applied_v2_7(conn) and _applied_v2_9_1(conn):
+            return 'v2.9.1 (ultima)', uv
         if _applied_v2_3(conn) and _applied_v2_7(conn):
-            return 'v2.7 (ultima)', uv
+            return 'v2.7', uv
         if _applied_v2_3(conn):
             return 'v2.3', uv
         if _applied_v2_2(conn) and _applied_v2_1(conn):

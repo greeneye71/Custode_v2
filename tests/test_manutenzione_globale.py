@@ -32,7 +32,7 @@ from werkzeug.security import generate_password_hash
 import backup_service
 import manutenzione_globale
 import scheduler as modulo_scheduler
-from schema_impianti import SCHEMA_VERSION_IMPIANTI
+from schema_ia import SCHEMA_VERSION_CORRENTE
 
 
 @pytest.fixture(autouse=True)
@@ -307,7 +307,7 @@ def test_uno_schema_piu_recente_viene_rifiutato(app, tmp_path):
     futuro = tmp_path / 'futuro.sqlite'
     shutil.copy2(app.config['DATABASE_PATH'], futuro)
     conn = sqlite3.connect(str(futuro))
-    conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION_IMPIANTI + 10}')
+    conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION_CORRENTE + 10}')
     conn.commit()
     conn.close()
     problemi = backup_service.verifica_database(str(futuro))

@@ -45,9 +45,11 @@ CHIAVI_CONTEGGIO = ('apparecchi', 'manutenzioni', 'verifiche', 'documenti',
 # di lavorazione di un import mai concluso (import_preview). Il criterio e'
 # lo stesso in entrambe le direzioni: se l'importatore non le legge,
 # l'esportatore non deve portarle in un archivio consegnabile.
+# uso_ia_principale (2.9.1) e' il conto del provider pagato dal deployment,
+# non un dato della struttura: alla cancellazione va in cascata con lei.
 TABELLE_DEPLOYMENT_SORGENTE = ('sessioni', 'login_attempts', 'api_tokens',
                               'email_config', 'import_preview',
-                              'impianti_avvisi_inviati')
+                              'impianti_avvisi_inviati', 'uso_ia_principale')
 
 # Colonna che contiene un percorso relativo di un allegato, per tabella, con
 # la condizione che la lega alla struttura. Serve sia a contenuto_struttura
@@ -251,8 +253,8 @@ def rimuovi_strutture(conn, ids):
         f"SELECT id FROM utenti WHERE struttura_id IN ({seg})", ids).fetchall()]
     _rimuovi_utenti(conn, ids_utenti)
 
-    # 7. La struttura: divisioni, strutture_config, api_tokens e
-    #    tecnici_strutture vanno in cascata. Il tecnico perde l'assegnazione,
+    # 7. La struttura: divisioni, strutture_config, api_tokens,
+    #    tecnici_strutture e uso_ia_principale vanno in cascata. Il tecnico perde l'assegnazione,
     #    non l'account.
     conn.execute(f"DELETE FROM strutture WHERE id IN ({seg})", ids)
 

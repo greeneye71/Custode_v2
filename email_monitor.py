@@ -233,6 +233,9 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
     # Process each PDF
     for idx, att in enumerate(pdf_attachments):
         safe_name = None
+        pdf_path = None
+        uso = None
+        import_id = None
         try:
             # Save PDF to disk con nome sicuro (previene path traversal)
             safe_base = secure_filename(att.get('filename', '') or 'allegato.pdf')
@@ -460,7 +463,7 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
             # fino alla 2.8.0 bastava un intervento su dieci, e gli altri nove
             # sparivano dalla coda sopravvivendo solo dentro il JSON grezzo.
             completato = totale > 0 and righe_imp >= totale
-            _save_email_import(
+            import_id = _save_email_import(
                 db_path, divisione_id, att['filename'],
                 f"{uploads_rel}/{safe_name}", sender, subject,
                 tipo_import_value=tipo_import_value,
@@ -480,13 +483,35 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
             tb = traceback.format_exc()
             err_safe = str(e).encode('ascii', errors='replace').decode('ascii')
             logger.error(f"Errore processando PDF {att['filename']}: {err_safe}\n{tb}")
-            _save_email_import(
+            import_id = _save_email_import(
                 db_path, divisione_id, att['filename'],
                 f"{uploads_rel}/{safe_name}" if safe_name else '',
                 sender, subject,
                 stato='failed', errori=str(e),
                 struttura_id=struttura_id
             )
+
+        # Fuori dal try: il registro non deve poter produrre un secondo record
+        # 'failed' per lo stesso allegato. Anche un'analisi fallita dopo aver
+        # chiamato il modello e' stata pagata.
+        _registra_uso_email(cfg_ia, uso, import_id, pdf_path, struttura_id, db_path)
+
+
+def _registra_uso_email(cfg_ia, uso, import_id, pdf_path, struttura_id, db_path):
+    """Una riga di uso_ia_principale per l'allegato analizzato, se l'ha
+    pagato il deployment e se almeno una chiamata e' arrivata al provider.
+    Senza divisione ne' utente: la posta non ne ha. Non solleva mai."""
+    try:
+        if not cfg_ia.get('usa_principale') or uso is None or not uso.chiamate:
+            return
+        import ai_service
+        from models import registra_uso_principale
+        registra_uso_principale(
+            struttura_id, None, None, import_id, 'email',
+            cfg_ia.get('provider'), cfg_ia.get('model_email'),
+            ai_service.pagine_documento(pdf_path, 'pdf'), uso, db_path=db_path)
+    except Exception:
+        logger.exception('registro uso IA non scritto (email, import %s)', import_id)
 
 
 def _find_apparecchio(conn, matricola, divisione_id=None, struttura_id=None,

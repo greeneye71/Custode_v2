@@ -76,7 +76,8 @@ Behaviour worth knowing before changing it:
   affected devices by matricola; change the fallback in `VINCOLI` if that is wrong for
   a given migration.
 - Not imported: `sessioni`, `login_attempts`, `api_tokens`, `email_config`,
-  `import_preview`. They belong to the source deployment or are transient.
+  `import_preview`, `impianti_avvisi_inviati`, `uso_ia_principale`. They belong to
+  the source deployment or are transient.
 
 ## Container deployment (Podman + Quadlet)
 

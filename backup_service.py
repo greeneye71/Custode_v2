@@ -10,7 +10,7 @@ import uuid
 import logging
 from datetime import datetime
 
-from schema_impianti import SCHEMA_VERSION_IMPIANTI
+from schema_ia import SCHEMA_VERSION_CORRENTE
 
 logger = logging.getLogger('medinventory.backup')
 
@@ -172,10 +172,10 @@ def verifica_database(percorso):
             versione = conn.execute('PRAGMA user_version').fetchone()[0]
         except sqlite3.DatabaseError:
             versione = 0
-        if versione > SCHEMA_VERSION_IMPIANTI:
+        if versione > SCHEMA_VERSION_CORRENTE:
             problemi.append(
                 f"Lo schema del backup (versione {versione}) e' piu' recente di "
-                f"quello supportato da questa installazione ({SCHEMA_VERSION_IMPIANTI}): "
+                f"quello supportato da questa installazione ({SCHEMA_VERSION_CORRENTE}): "
                 "aggiorna il programma prima di ripristinarlo.")
     finally:
         conn.close()

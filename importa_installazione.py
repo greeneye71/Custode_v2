@@ -1322,8 +1322,10 @@ class Importatore:
 
 def analizza(sorgente, report):
     """Conta cosa c'è nella sorgente, senza scrivere nulla."""
-    # impianti_avvisi_inviati non compare: come sessioni e login_attempts
-    # appartiene al deployment di origine e non viene importata.
+    # impianti_avvisi_inviati e uso_ia_principale non compaiono: come
+    # sessioni e login_attempts appartengono al deployment di origine (il
+    # registro d'uso e' il conto del provider pagato da quel deployment) e
+    # non vengono importate.
     interesse = ['divisioni', 'utenti', 'utenti_divisioni', 'apparecchi',
                  'accessori', 'manutenzioni', 'verifiche', 'documenti',
                  'manutentori', 'impianti', 'impianti_componenti',

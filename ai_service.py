@@ -741,6 +741,17 @@ def get_pdf_page_count(filepath):
         return len(pdf.pages)
 
 
+def pagine_documento(filepath, ext):
+    """Pagine da scrivere nel registro d'uso: quelle del PDF, 1 per
+    Excel/CSV, None se il PDF non si lascia contare."""
+    if ext != 'pdf':
+        return 1
+    try:
+        return get_pdf_page_count(filepath)
+    except Exception:
+        return None
+
+
 def extract_text_from_pdf_page(filepath, page_num):
     """Extract text from a specific PDF page (0-indexed)."""
     import pdfplumber

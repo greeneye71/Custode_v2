@@ -76,17 +76,22 @@ def test_user_version_dichiara_la_2_7_1(app, ambiente):
     manutenzione.py, migrate.py e importa_installazione.py.
     """
     import models
+    from schema_ia import SCHEMA_VERSION_CORRENTE
     from schema_impianti import SCHEMA_VERSION_IMPIANTI
 
     with app.app_context():
         db = models.get_db()
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION_IMPIANTI
+        versione = db.execute("PRAGMA user_version").fetchone()[0]
+        assert versione >= SCHEMA_VERSION_IMPIANTI
+        assert versione == SCHEMA_VERSION_CORRENTE
 
         # Installazione aggiornata dal codice ma con la versione ferma alla 2.0
         db.execute("PRAGMA user_version = 200")
         db.commit()
         models.apply_schema_updates()
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION_IMPIANTI
+        versione = db.execute("PRAGMA user_version").fetchone()[0]
+        assert versione >= SCHEMA_VERSION_IMPIANTI
+        assert versione == SCHEMA_VERSION_CORRENTE
 
         # Mai all'indietro: un database piu' recente non va retrocesso da
         # un'installazione rimasta ferma a questa versione.
@@ -128,7 +133,8 @@ def test_migrate_conosce_le_tabelle_impianti(tmp_path):
     migrate._apply_v2_7(conn, {})
     assert migrate._applied_v2_7(conn)
     versione, _, pendenti = migrate.analyze(conn)
-    assert versione == 'v2.7 (ultima)'
+    # schema.sql porta anche la parte IA della 2.9.1: e' quella l'ultima.
+    assert versione == 'v2.9.1 (ultima)'
     assert pendenti == []
     conn.close()
 

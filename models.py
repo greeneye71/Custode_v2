@@ -16,7 +16,7 @@ from schema_impianti import (
     SCHEMA_VERSION_IMPIANTI,
     tabelle_impianti_presenti,
 )
-from schema_ia import crea_tabelle_ia
+from schema_ia import SCHEMA_VERSION_IA, crea_tabelle_ia, tabelle_ia_presenti
 
 logger = logging.getLogger('medinventory.models')
 
@@ -935,14 +935,22 @@ ORDER BY prossima_scadenza ASC""",
     # tabelle impianti esistono davvero (le migrazioni sopra possono essere
     # fallite) e solo verso l'alto: un database piu' recente non deve essere
     # retrocesso da un'installazione rimasta indietro.
-    schema_ver = db.execute("PRAGMA user_version").fetchone()[0]
-    if schema_ver < SCHEMA_VERSION_IMPIANTI and tabelle_impianti_presenti(db):
-        db.execute(f"PRAGMA user_version = {SCHEMA_VERSION_IMPIANTI}")
-        db.commit()
-        logger.info(
-            f"Schema DB: versione portata da {schema_ver} a "
-            f"{SCHEMA_VERSION_IMPIANTI}"
-        )
+    # Ogni soglia richiede anche le tabelle delle soglie precedenti: la 2.9.1
+    # (colonna strutture.ia_principale_consentita e tabella uso_ia_principale)
+    # non dichiara nulla se mancano gli impianti.
+    soglie = (
+        (SCHEMA_VERSION_IMPIANTI, lambda: tabelle_impianti_presenti(db)),
+        (SCHEMA_VERSION_IA,
+         lambda: tabelle_impianti_presenti(db) and tabelle_ia_presenti(db)),
+    )
+    for versione, presenti in soglie:
+        schema_ver = db.execute("PRAGMA user_version").fetchone()[0]
+        if schema_ver < versione and presenti():
+            db.execute(f"PRAGMA user_version = {versione}")
+            db.commit()
+            logger.info(
+                f"Schema DB: versione portata da {schema_ver} a {versione}"
+            )
 
 
 def filtro_divisione(table_alias='a'):
@@ -1200,7 +1208,9 @@ def ia_principale_consentita(struttura_id):
 
     Senza struttura (configurazione globale) non c'e' interruttore: vero.
     Si legge solo dalla colonna di `strutture`, scritta dal superadmin, mai da
-    `strutture_config` (vedi schema_ia.py).
+    `strutture_config` (vedi schema_ia.py). Una struttura che non esiste
+    (cancellata mentre l'analisi era in coda) risponde falso: la politica
+    fallisce chiusa.
     """
     if not struttura_id:
         return True
@@ -1208,7 +1218,49 @@ def ia_principale_consentita(struttura_id):
         "SELECT ia_principale_consentita FROM strutture WHERE id = ?",
         (struttura_id,)
     )
-    return row is None or bool(row['ia_principale_consentita'])
+    return row is not None and bool(row['ia_principale_consentita'])
+
+
+def _inserisci_uso(db_path, valori):
+    """INSERT in uso_ia_principale su una connessione propria, con commit.
+
+    Connessione propria perche' il chiamante e' un thread di analisi (o il
+    monitor email) e la riga non deve dipendere dalla sua transazione.
+    """
+    conn = sqlite3.connect(db_path, timeout=10)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute(
+            """INSERT INTO uso_ia_principale
+               (struttura_id, divisione_id, utente_id, import_id, origine,
+                provider, modello, pagine, token_input, token_output)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            valori)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def registra_uso_principale(struttura_id, divisione_id, utente_id, import_id, origine,
+                            provider, modello, pagine, uso, *, db_path=None):
+    """Scrive una riga del registro d'uso del provider IA principale.
+
+    Una riga per analisi: `uso` (ai_service.UsoIA) porta i token sommati di
+    tutte le chiamate, classificazione compresa; None resta None ("non
+    riportati", non zero). Non rilancia mai: il registro non deve bloccare
+    ne' l'import ne' l'email, quindi un errore finisce solo nel log.
+    `db_path` serve a chi non ha un contesto Flask (monitor email).
+    """
+    try:
+        if db_path is None:
+            db_path = current_app.config['DATABASE_PATH']
+        _inserisci_uso(db_path, (
+            struttura_id, divisione_id, utente_id, import_id, origine,
+            provider, modello, pagine,
+            getattr(uso, 'token_input', None), getattr(uso, 'token_output', None)))
+    except Exception:
+        logger.exception('registro uso IA non scritto (struttura %s, import %s, origine %s)',
+                         struttura_id, import_id, origine)
 
 
 def get_struttura_config_all(struttura_id):

@@ -705,6 +705,28 @@ WHERE i.stato != 'dismesso'
 ORDER BY s.prossima_scadenza ASC;
 
 -- ============================================
+-- REGISTRO USO DEL PROVIDER IA PRINCIPALE (2.9.1)
+-- ============================================
+-- Stesso DDL di schema_ia.DDL_TABELLE_IA (tests/test_uso_ia_registro.py
+-- verifica che coincidano). Una riga per analisi pagata dal deployment.
+CREATE TABLE IF NOT EXISTS uso_ia_principale (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  struttura_id INTEGER NOT NULL REFERENCES strutture(id) ON DELETE CASCADE,
+  divisione_id INTEGER REFERENCES divisioni(id) ON DELETE SET NULL,
+  utente_id INTEGER REFERENCES utenti(id) ON DELETE SET NULL,
+  import_id INTEGER REFERENCES import_history(id) ON DELETE SET NULL,
+  origine TEXT NOT NULL CHECK(origine IN ('import', 'email')),
+  provider TEXT,
+  modello TEXT,
+  pagine INTEGER,
+  token_input INTEGER,
+  token_output INTEGER,
+  creato_il TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_uso_ia_principale_struttura ON uso_ia_principale(struttura_id, creato_il);
+
+-- ============================================
 -- VERSIONE SCHEMA
 -- ============================================
-PRAGMA user_version = 271;
+PRAGMA user_version = 291;

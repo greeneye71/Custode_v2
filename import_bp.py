@@ -381,10 +381,7 @@ def _run_import_async(app, import_id, filepath, ext, orig_name, safe_name,
     """
     with app.app_context():
         try:
-            from ai_service import (
-                extract_text_from_file, UsoIA,
-                classify_document_type, classify_document_type_from_pdf,
-            )
+            from ai_service import UsoIA
             if uso is None:
                 uso = UsoIA()
 
@@ -396,50 +393,17 @@ def _run_import_async(app, import_id, filepath, ext, orig_name, safe_name,
                 _fallisci_import(import_id, MESSAGGIO_PRINCIPALE_NON_CONSENTITO)
                 return
 
+            # Il registro d'uso si scrive qualunque sia l'esito, purche' almeno
+            # una chiamata sia arrivata al provider: anche un'analisi che
+            # finisce 'failed' dopo aver chiamato il modello e' stata pagata.
             try:
-                text = extract_text_from_file(filepath, ext)
-            except Exception as e:
-                if ext != 'pdf':
-                    raise
-                # Un PDF che non si apre non e' un PDF scansionato: dirlo
-                # invece di mandarlo all'AI come immagine.
-                _fallisci_import(import_id, f'PDF illeggibile: {e}'[:1000])
-                return
-            is_scanned = not text or len(text.strip()) < 10
-
-            classify_model = cfg_ia['model_email']
-            if is_scanned and ext == 'pdf':
-                if cfg_ia['provider'] != 'anthropic':
-                    _fallisci_import(
-                        import_id, 'PDF scansionato non supportato con provider AI locale.')
-                    return
-                doc_type = classify_document_type_from_pdf(
-                    filepath, cfg_ia, classify_model, uso=uso)
-            else:
-                doc_type = classify_document_type(text, cfg_ia, classify_model, uso=uso)
-
-            if doc_type not in ('inventario', 'verbale_manutenzione', 'verifica_elettrica'):
-                _fallisci_import(import_id, 'Tipo documento non riconosciuto dall\'AI.')
-                return
-
-            execute("UPDATE import_history SET tipo_import=? WHERE id=?",
-                    (doc_type, import_id))
-
-            if doc_type == 'inventario':
-                _run_inventario(import_id, filepath, ext, text, is_scanned,
-                                orig_name, safe_name, divisione_id, cfg_ia,
-                                user_id, remote_addr, uploads_path,
-                                struttura_id=struttura_id, uso=uso)
-            elif doc_type == 'verbale_manutenzione':
-                _run_verbali(import_id, filepath, ext, text, is_scanned,
-                             orig_name, safe_name, divisione_id, cfg_ia,
-                             timestamp, user_id, remote_addr, uploads_path,
-                             struttura_id=struttura_id, uso=uso)
-            else:
-                _run_verifiche(import_id, filepath, ext, text, is_scanned,
-                               orig_name, safe_name, divisione_id, cfg_ia,
-                               timestamp, user_id, remote_addr, uploads_path,
-                               struttura_id=struttura_id, uso=uso)
+                _classifica_e_analizza(
+                    import_id, filepath, ext, orig_name, safe_name, divisione_id,
+                    cfg_ia, timestamp, user_id, remote_addr, uploads_path,
+                    struttura_id, uso)
+            finally:
+                _registra_uso_import(cfg_ia, uso, import_id, filepath, ext,
+                                     struttura_id, divisione_id, user_id)
 
         except Exception as e:
             # Qui arrivano anche RispostaTroncata ("Risposta del modello ...
@@ -451,6 +415,78 @@ def _run_import_async(app, import_id, filepath, ext, orig_name, safe_name,
                 _fallisci_import(import_id, str(e)[:1000])
             except Exception:
                 pass
+
+
+def _classifica_e_analizza(import_id, filepath, ext, orig_name, safe_name, divisione_id,
+                           cfg_ia, timestamp, user_id, remote_addr, uploads_path,
+                           struttura_id, uso):
+    """Estrazione del testo, classificazione e analisi del documento."""
+    from ai_service import (
+        extract_text_from_file,
+        classify_document_type, classify_document_type_from_pdf,
+    )
+    try:
+        text = extract_text_from_file(filepath, ext)
+    except Exception as e:
+        if ext != 'pdf':
+            raise
+        # Un PDF che non si apre non e' un PDF scansionato: dirlo
+        # invece di mandarlo all'AI come immagine.
+        _fallisci_import(import_id, f'PDF illeggibile: {e}'[:1000])
+        return
+    is_scanned = not text or len(text.strip()) < 10
+
+    classify_model = cfg_ia['model_email']
+    if is_scanned and ext == 'pdf':
+        if cfg_ia['provider'] != 'anthropic':
+            _fallisci_import(
+                import_id, 'PDF scansionato non supportato con provider AI locale.')
+            return
+        doc_type = classify_document_type_from_pdf(
+            filepath, cfg_ia, classify_model, uso=uso)
+    else:
+        doc_type = classify_document_type(text, cfg_ia, classify_model, uso=uso)
+
+    if doc_type not in ('inventario', 'verbale_manutenzione', 'verifica_elettrica'):
+        _fallisci_import(import_id, 'Tipo documento non riconosciuto dall\'AI.')
+        return
+
+    execute("UPDATE import_history SET tipo_import=? WHERE id=?",
+            (doc_type, import_id))
+
+    if doc_type == 'inventario':
+        _run_inventario(import_id, filepath, ext, text, is_scanned,
+                        orig_name, safe_name, divisione_id, cfg_ia,
+                        user_id, remote_addr, uploads_path,
+                        struttura_id=struttura_id, uso=uso)
+    elif doc_type == 'verbale_manutenzione':
+        _run_verbali(import_id, filepath, ext, text, is_scanned,
+                     orig_name, safe_name, divisione_id, cfg_ia,
+                     timestamp, user_id, remote_addr, uploads_path,
+                     struttura_id=struttura_id, uso=uso)
+    else:
+        _run_verifiche(import_id, filepath, ext, text, is_scanned,
+                       orig_name, safe_name, divisione_id, cfg_ia,
+                       timestamp, user_id, remote_addr, uploads_path,
+                       struttura_id=struttura_id, uso=uso)
+
+
+def _registra_uso_import(cfg_ia, uso, import_id, filepath, ext,
+                         struttura_id, divisione_id, user_id):
+    """Una riga di uso_ia_principale per l'analisi, se l'ha pagata il
+    deployment e se almeno una chiamata e' arrivata al provider (un'analisi
+    mai partita non costa nulla). Non solleva mai."""
+    try:
+        if not cfg_ia.get('usa_principale') or uso is None or not uso.chiamate:
+            return
+        from ai_service import pagine_documento
+        from models import registra_uso_principale
+        registra_uso_principale(
+            struttura_id, divisione_id, user_id, import_id, 'import',
+            cfg_ia.get('provider'), cfg_ia.get('model_import'),
+            pagine_documento(filepath, ext), uso)
+    except Exception:
+        logger.exception('registro uso IA non scritto (import %s)', import_id)
 
 
 def _analizza_documento(analizza_testo, analizza_pdf, riga_errore, campo_messaggio,
