@@ -765,6 +765,8 @@ def test_override_uguale_al_solo_default_di_programma_resta(app, client, scenari
     ('sconosciuto', None),       # provider non valido: 400
 ])
 def test_aggiorna_modelli_errore_senza_da_api(client, scenario, monkeypatch, provider, fetcher):
+    for chiave in ('default_openai_api_key', 'openai_api_key'):
+        scenario['config'].pop(chiave, None)       # indipendente dal config su disco
     if fetcher:
         monkeypatch.setattr(strutture_bp, '_fetch_gemini_models', fetcher)
         scenario['config']['default_gemini_api_key'] = 'g-sys'
@@ -798,6 +800,7 @@ def test_test_ai_rifiuta_modello_ereditato_di_altra_famiglia(app, client, scenar
                         lambda k: pytest.fail('il test non deve partire'))
     scenario['config']['default_ai_provider'] = 'anthropic'
     scenario['config']['default_ai_import_model'] = 'claude-sonnet-5-5'
+    scenario['config']['default_ai_email_model'] = 'claude-haiku-5-5'
     entra(client, 'admin@a.it')
     r = client.post(f"/strutture/{scenario['a']}/config/test-ai", json={
         'provider': 'openai', 'openai_api_key': 'o-struttura',
