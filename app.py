@@ -34,7 +34,7 @@ from auth import login_required as auth_login_required
 # Version (source of truth — config.json is auto-updated at startup)
 # ---------------------------------------------------------------------------
 
-APP_VERSION = "2.9.0"
+APP_VERSION = "2.9.1"
 
 # ---------------------------------------------------------------------------
 # Logging setup
