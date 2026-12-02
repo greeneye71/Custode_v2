@@ -1003,20 +1003,23 @@ def filtro_divisione(table_alias='a'):
     return f"AND {table_alias}.divisione_id IN ({segnaposto})", ids
 
 
-def apparecchio_accessibile(apparecchio_id):
-    """Verifica che l'apparecchio sia nello scope dell'utente corrente.
+_RUOLI_SU_OGNI_DIVISIONE = ('admin', 'superadmin', 'tecnico')
 
-    Controlla sia la struttura (isolamento multi-tenant) sia, per i ruoli non
-    amministrativi, l'appartenenza a una divisione accessibile.
-    Restituisce la riga dell'apparecchio, oppure None se non accessibile.
+
+def apparecchio_nel_perimetro(apparecchio_id, struttura_id, ruolo, divisioni_ids):
+    """L'apparecchio, se sta nel perimetro descritto dagli argomenti; altrimenti None.
+
+    Stessa regola di apparecchio_accessibile(), senza `g`: serve a chi scrive
+    fuori da una richiesta (flusso della posta, scheduler) con un esecutore
+    esplicito. `struttura_id` None vuol dire "tutte" solo per il superadmin;
+    il controllo per divisione vale per i ruoli fuori da admin/superadmin/tecnico.
     """
-    struttura_id = getattr(g, 'struttura_id', None)
     if struttura_id:
         app_row = query_one(
             "SELECT * FROM apparecchi WHERE id = ? AND struttura_id = ?",
             (apparecchio_id, struttura_id)
         )
-    elif g.user['ruolo'] == 'superadmin':
+    elif ruolo == 'superadmin':
         # Stato normale del superadmin che non sta impersonando nessuno.
         app_row = query_one("SELECT * FROM apparecchi WHERE id = ?", (apparecchio_id,))
     else:
@@ -1026,11 +1029,49 @@ def apparecchio_accessibile(apparecchio_id):
         return None
     if not app_row:
         return None
-    if g.user['ruolo'] not in ('admin', 'superadmin', 'tecnico'):
-        accessible_ids = [d['id'] for d in getattr(g, 'divisioni', [])]
-        if app_row['divisione_id'] not in accessible_ids:
+    if ruolo not in _RUOLI_SU_OGNI_DIVISIONE:
+        if app_row['divisione_id'] not in list(divisioni_ids or ()):
             return None
     return app_row
+
+
+def divisione_nel_perimetro(divisione_id, struttura_id, ruolo, divisioni_ids):
+    """La divisione, se e' una destinazione lecita per il perimetro dato; altrimenti None.
+
+    Gemella di apparecchio_nel_perimetro(), con la stessa semantica.
+    """
+    if not divisione_id:
+        return None
+    if struttura_id:
+        div = query_one(
+            "SELECT * FROM divisioni WHERE id = ? AND struttura_id = ?",
+            (divisione_id, struttura_id)
+        )
+    elif ruolo == 'superadmin':
+        div = query_one("SELECT * FROM divisioni WHERE id = ?", (divisione_id,))
+    else:
+        return None
+    if not div:
+        return None
+    if ruolo not in _RUOLI_SU_OGNI_DIVISIONE:
+        if div['id'] not in list(divisioni_ids or ()):
+            return None
+    return div
+
+
+def _divisioni_della_richiesta():
+    return [d['id'] for d in getattr(g, 'divisioni', [])]
+
+
+def apparecchio_accessibile(apparecchio_id):
+    """Verifica che l'apparecchio sia nello scope dell'utente corrente.
+
+    Controlla sia la struttura (isolamento multi-tenant) sia, per i ruoli non
+    amministrativi, l'appartenenza a una divisione accessibile.
+    Restituisce la riga dell'apparecchio, oppure None se non accessibile.
+    """
+    return apparecchio_nel_perimetro(apparecchio_id, getattr(g, 'struttura_id', None),
+                                     g.user['ruolo'], _divisioni_della_richiesta())
 
 
 def divisione_accessibile(divisione_id):
@@ -1046,23 +1087,8 @@ def divisione_accessibile(divisione_id):
     """
     if not divisione_id:
         return None
-    struttura_id = getattr(g, 'struttura_id', None)
-    if struttura_id:
-        div = query_one(
-            "SELECT * FROM divisioni WHERE id = ? AND struttura_id = ?",
-            (divisione_id, struttura_id)
-        )
-    elif g.user['ruolo'] == 'superadmin':
-        div = query_one("SELECT * FROM divisioni WHERE id = ?", (divisione_id,))
-    else:
-        return None
-    if not div:
-        return None
-    if g.user['ruolo'] not in ('admin', 'superadmin', 'tecnico'):
-        accessible_ids = [d['id'] for d in getattr(g, 'divisioni', [])]
-        if div['id'] not in accessible_ids:
-            return None
-    return div
+    return divisione_nel_perimetro(divisione_id, getattr(g, 'struttura_id', None),
+                                   g.user['ruolo'], _divisioni_della_richiesta())
 
 
 def scegli_apparecchio(candidati, modello=None, marca=None):

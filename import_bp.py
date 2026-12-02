@@ -7,7 +7,6 @@ Supports: inventario, verbale di manutenzione, verifica di sicurezza elettrica.
 import json
 import logging
 import os
-import shutil
 import time
 import uuid
 
@@ -19,13 +18,12 @@ from werkzeug.utils import secure_filename
 
 import allegati
 import coda_import
+from import_esecuzione import (DOC_TYPE_LABELS, Esecutore, Scelte, esegui_import,
+                               chiudi_import, _rimuovi_file_copiati)  # noqa: F401
 from auth import login_required
 from models import (query_one, query_all, execute, log_attivita, upload_subdir,
                     nome_file_unico, apparecchio_accessibile,
-                    divisione_accessibile, filtro_divisione,
-                    scegli_apparecchio, transazione)
-from validazione_dominio import (valida_apparecchio, valida_manutenzione,
-                                 valida_verifica, messaggio_errori)
+                    filtro_divisione, scegli_apparecchio)
 
 import_bp = Blueprint('import', __name__)
 logger = logging.getLogger('medinventory.import')
@@ -124,13 +122,6 @@ def _aggiorna_stato_import(import_id):
             ('completed' if importate else 'failed', importate, import_id)
         )
     return pendenti
-
-
-DOC_TYPE_LABELS = {
-    'inventario': 'Inventario',
-    'verbale_manutenzione': 'Verbale di Manutenzione',
-    'verifica_elettrica': 'Verifica di Sicurezza Elettrica',
-}
 
 
 def _ruolo_vede_ogni_divisione():
@@ -859,6 +850,42 @@ def preview(id):
                            divisione_attiva_id=divisione_attiva_id)
 
 
+def _esecutore_da_richiesta():
+    """Chi esegue, ricavato dalla richiesta in corso."""
+    return Esecutore(
+        utente_id=g.user['id'],
+        ruolo=g.user['ruolo'],
+        struttura_id=getattr(g, 'struttura_id', None),
+        divisioni_ids=tuple(d['id'] for d in getattr(g, 'divisioni', [])),
+        ip=request.remote_addr,
+    )
+
+
+def _scelte_da_form(form, righe_ids):
+    """Le scelte manuali dell'anteprima, lette dai campi di oggi del form.
+
+    Un `apparecchio_id_<id>` presente ma non numerico diventa 0: la riga
+    resta senza apparecchio invece di ricadere sul match automatico.
+    """
+    scelte = Scelte()
+    for row_id in righe_ids:
+        scelto = form.get(f'apparecchio_id_{row_id}')
+        if scelto:
+            try:
+                scelte.apparecchio[row_id] = int(scelto)
+            except (ValueError, TypeError):
+                scelte.apparecchio[row_id] = 0
+        if form.get(f'crea_nuovo_{row_id}') == '1':
+            scelte.crea_nuovo[row_id] = {
+                'marca': form.get(f'nuovo_marca_{row_id}', '').strip(),
+                'modello': form.get(f'nuovo_modello_{row_id}', '').strip(),
+                'matricola': form.get(f'nuovo_matricola_{row_id}', '').strip(),
+                'descrizione': form.get(f'nuovo_descrizione_{row_id}', '').strip(),
+                'divisione_id': form.get(f'nuovo_divisione_id_{row_id}', type=int),
+            }
+    return scelte
+
+
 @import_bp.route('/import/<int:id>/esegui', methods=['POST'])
 @login_required
 def esegui(id):
@@ -874,34 +901,19 @@ def esegui(id):
         return redirect(url_for('import.preview', id=id))
 
     tipo = import_rec['tipo_import']
-
-    if tipo == 'inventario':
-        imported, errors = _execute_inventario(id, selected_ids, import_rec)
-    elif tipo == 'verbale_manutenzione':
-        imported, errors = _execute_verbali(id, selected_ids, import_rec)
-    elif tipo == 'verifica_elettrica':
-        imported, errors = _execute_verifiche(id, selected_ids, import_rec)
-    else:
+    righe_ids = [int(r) for r in selected_ids if str(r).strip().isdigit()]
+    esecutore = _esecutore_da_richiesta()
+    try:
+        esito = esegui_import(import_rec, righe_ids, esecutore,
+                              _scelte_da_form(request.form, righe_ids),
+                              uploads_path=current_app.config['UPLOADS_PATH'])
+    except ValueError:
         flash(f'Tipo import non riconosciuto: {tipo}', 'danger')
         return redirect(url_for('import.preview', id=id))
 
-    # M03: chiusura dell'import e riga di registro insieme. Un import segnato
-    # 'completed' di cui il registro non sa nulla e' l'unica traccia che resta
-    # all'operatore quando qualcosa va storto.
-    with transazione():
-        execute(
-            """UPDATE import_history SET
-           stato = 'completed', righe_importate = ?, righe_errori = ?,
-           completed_at = datetime('now')
-           WHERE id = ?""",
-            (imported, errors, id)
-        )
+    chiudi_import(import_rec, esito, esecutore)
 
-        log_attivita(g.user['id'], 'import_esecuzione', 'import_history', id,
-                     f"{DOC_TYPE_LABELS.get(tipo, tipo)}: {imported} importati, {errors} errori",
-                     request.remote_addr)
-
-    flash(f'Import completato: {imported} importati, {errors} errori.', 'success')
+    flash(f'Import completato: {esito.importate} importati, {esito.errori} errori.', 'success')
 
     if tipo == 'inventario':
         return redirect(url_for('apparecchi.lista'))
@@ -909,385 +921,6 @@ def esegui(id):
         return redirect(url_for('manutenzioni.lista'))
     else:
         return redirect(url_for('verifiche.lista'))
-
-
-def _rimuovi_file_copiati(percorsi):
-    """M03: il rollback annulla le righe, non i file gia' copiati su disco.
-
-    Ripulisce gli allegati della riga fallita: senza questo la cartella dei
-    verbali si riempirebbe di documenti che nessun record cita piu'.
-    """
-    for percorso in percorsi:
-        try:
-            os.remove(percorso)
-        except OSError:
-            current_app.logger.warning(
-                "Allegato di import non rimosso dopo il rollback: %s", percorso)
-
-
-def _execute_inventario(import_id, selected_ids, import_rec):
-    """Insert/update apparecchi from inventory import."""
-    imported = 0
-    errors = 0
-
-    for row_id in selected_ids:
-        row = query_one("SELECT * FROM import_preview WHERE id = ? AND import_id = ?",
-                        (int(row_id), import_id))
-        if not row:
-            continue
-        try:
-            # M03: la scheda e lo stato della riga di anteprima si scrivono
-            # insieme. Fuori transazione un errore lascerebbe l'apparecchio
-            # inserito e la riga ancora "da importare", pronta a duplicarlo
-            # al tentativo successivo.
-            with transazione():
-                data = json.loads(row['dati_estratti'])
-                if row['apparecchio_match_id']:
-                    # Il match nasce nel thread di analisi: prima di riscrivere la
-                    # scheda va riverificato nello scope di chi esegue l'import,
-                    # struttura e divisione comprese.
-                    if not apparecchio_accessibile(row['apparecchio_match_id']):
-                        raise ValueError("Apparecchio abbinato non accessibile")
-                    # M14: stessi controlli del form anche qui. Marca, modello e
-                    # matricola non vengono riscritti su una scheda esistente,
-                    # quindi in questo ramo non sono obbligatori.
-                    data, errori = valida_apparecchio(data, richiedi_identificativi=False)
-                    if errori:
-                        raise ValueError(messaggio_errori(errori))
-                    execute(
-                        """UPDATE apparecchi SET
-                           descrizione = COALESCE(descrizione, ?),
-                           anno_fabbricazione = COALESCE(anno_fabbricazione, ?),
-                           classificazione = COALESCE(classificazione, ?),
-                           ubicazione = COALESCE(?, ubicazione),
-                           fornitore = COALESCE(?, fornitore),
-                           codice_fornitore = COALESCE(codice_fornitore, ?),
-                           garanzia_scadenza = COALESCE(garanzia_scadenza, ?),
-                           contratto_manutenzione = COALESCE(contratto_manutenzione, ?),
-                           note = COALESCE(?, note),
-                           updated_by = ?, updated_at = datetime('now')
-                           WHERE id = ?""",
-                        (data.get('descrizione'), data.get('anno_fabbricazione'),
-                         data.get('classificazione'),
-                         data.get('ubicazione'), data.get('fornitore'),
-                         data.get('codice_fornitore'), data.get('garanzia_scadenza'),
-                         data.get('contratto_manutenzione'),
-                         data.get('note'), g.user['id'], row['apparecchio_match_id'])
-                    )
-                else:
-                    # La divisione di destinazione e' quella dichiarata nell'import:
-                    # va convalidata contro lo scope di chi esegue, non contro la
-                    # sola struttura, altrimenti si crea una scheda in un reparto
-                    # non assegnato.
-                    div_row = divisione_accessibile(import_rec['divisione_id'])
-                    if not div_row:
-                        raise ValueError("Divisione di destinazione non accessibile")
-                    # M14: marca, modello e matricola obbligatori come nel form;
-                    # date e anno passano dalla stessa normalizzazione.
-                    data, errori = valida_apparecchio(data)
-                    if errori:
-                        raise ValueError(messaggio_errori(errori))
-                    # struttura_id dalla sessione (authoritative); fallback alla
-                    # divisione solo per il superadmin che non impersona nessuno.
-                    imp_struttura_id = getattr(g, 'struttura_id', None) or div_row['struttura_id']
-                    execute(
-                        """INSERT INTO apparecchi
-                           (divisione_id, struttura_id, matricola, descrizione, numero_inventario,
-                            marca, modello, anno_fabbricazione, classificazione,
-                            ubicazione, fornitore, codice_fornitore, garanzia_scadenza,
-                            contratto_manutenzione, ip_address, note, created_by)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                        (import_rec['divisione_id'],
-                         imp_struttura_id,
-                         data.get('matricola'),
-                         data.get('descrizione'),
-                         data.get('numero_inventario'),
-                         data.get('marca'),
-                         data.get('modello'),
-                         data.get('anno_fabbricazione'),
-                         data.get('classificazione'),
-                         data.get('ubicazione'),
-                         data.get('fornitore'),
-                         data.get('codice_fornitore'),
-                         data.get('garanzia_scadenza'),
-                         data.get('contratto_manutenzione'),
-                         data.get('ip_address'),
-                         data.get('note'),
-                         g.user['id'])
-                    )
-                execute("UPDATE import_preview SET stato = 'imported' WHERE id = ?", (int(row_id),))
-            imported += 1
-        except Exception as e:
-            execute("UPDATE import_preview SET stato = 'rejected', note_revisione = ? WHERE id = ?",
-                    (str(e), int(row_id)))
-            errors += 1
-
-    return imported, errors
-
-
-def _execute_verbali(import_id, selected_ids, import_rec):
-    """Insert manutenzioni from verbale import. Copies page PDF as verbale."""
-    imported = 0
-    errors = 0
-    batch_ts = int(time.time())
-
-    for idx, row_id in enumerate(selected_ids):
-        row = query_one("SELECT * FROM import_preview WHERE id = ? AND import_id = ?",
-                        (int(row_id), import_id))
-        if not row:
-            continue
-        copiati = []
-        try:
-            # M03: manutenzione e stato della riga in una sola transazione;
-            # gli allegati gia' copiati vengono rimossi a mano nel except,
-            # perche' il rollback non tocca il disco.
-            with transazione():
-                data = json.loads(row['dati_estratti'])
-
-                # Bug K: skip error items produced during page analysis
-                if data.get('_errore'):
-                    execute("UPDATE import_preview SET stato = 'rejected', "
-                            "note_revisione = 'Errore analisi pagina' WHERE id = ?",
-                            (int(row_id),))
-                    errors += 1
-                    continue
-
-                # M14: validazione di dominio condivisa con il form, prima di
-                # copiare allegati o di toccare il database.
-                data, errori = valida_manutenzione(data)
-                if errori:
-                    raise ValueError(messaggio_errori(errori))
-
-                # Determine apparecchio: user override or AI match
-                app_override = request.form.get(f'apparecchio_id_{row_id}')
-                if app_override:
-                    try:
-                        apparecchio_id = int(app_override)
-                    except (ValueError, TypeError):
-                        apparecchio_id = None
-                    # L'override arriva dal form: verifica struttura e divisione
-                    # per ogni ruolo (prima l'admin non veniva controllato affatto).
-                    if apparecchio_id and not apparecchio_accessibile(apparecchio_id):
-                        apparecchio_id = None
-                else:
-                    apparecchio_id = row['apparecchio_match_id']
-                    # Il match arriva dall'analisi in background: va riverificato
-                    # nello scope di chi esegue l'import, esattamente come
-                    # l'override manuale sopra. Senza questo controllo un
-                    # apparecchio_match_id di un'altra struttura (es. perche' il
-                    # thread di analisi aveva perso il filtro di struttura)
-                    # passerebbe senza che nessuno lo controlli.
-                    if apparecchio_id and not apparecchio_accessibile(apparecchio_id):
-                        apparecchio_id = None
-
-                if not apparecchio_id:
-                    execute("UPDATE import_preview SET stato = 'rejected', "
-                            "note_revisione = 'Nessun apparecchio associato' WHERE id = ?",
-                            (int(row_id),))
-                    errors += 1
-                    continue
-
-                data_intervento = data['data_intervento']
-                tipo = data['tipo']
-
-                # Copy page PDF to verbali folder if available
-                verbale_path = None
-                page_file = data.get('_page_file')
-                if page_file:
-                    src = os.path.join(current_app.config['UPLOADS_PATH'], page_file)
-                    if os.path.exists(src):
-                        verbali_dir, verbali_prefix = upload_subdir(
-                            'verbali', import_rec.get('struttura_id'))
-                        dest_name = f"{batch_ts}_{idx}_{os.path.basename(page_file)}"
-                        dest = os.path.join(verbali_dir, dest_name)
-                        shutil.copy2(src, dest)
-                        copiati.append(dest)
-                        verbale_path = f"{verbali_prefix}/{dest_name}"
-
-                periodicita_giorni = data['periodicita_giorni']
-                costo = data['costo']
-
-                cursor = execute(
-                    """INSERT INTO manutenzioni
-                       (apparecchio_id, tipo, data_intervento, prossima_scadenza,
-                        periodicita_giorni, tecnico_ditta, descrizione, esito,
-                        costo, verbale_path, created_by)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        apparecchio_id,
-                        tipo,
-                        data_intervento,
-                        data['prossima_scadenza'],
-                        periodicita_giorni,
-                        data.get('tecnico_ditta'),
-                        data.get('descrizione'),
-                        data.get('esito'),
-                        costo,
-                        verbale_path,
-                        g.user['id']
-                    )
-                )
-                execute("UPDATE import_preview SET stato = 'imported' WHERE id = ?", (int(row_id),))
-            imported += 1
-        except Exception as e:
-            _rimuovi_file_copiati(copiati)
-            execute("UPDATE import_preview SET stato = 'rejected', note_revisione = ? WHERE id = ?",
-                    (str(e), int(row_id)))
-            errors += 1
-
-    return imported, errors
-
-
-def _execute_verifiche(import_id, selected_ids, import_rec):
-    """Insert verifiche from verification import. Copies page PDF as documento."""
-    from datetime import datetime, timedelta
-    imported = 0
-    errors = 0
-    batch_ts = int(time.time())
-
-    for idx, row_id in enumerate(selected_ids):
-        row = query_one("SELECT * FROM import_preview WHERE id = ? AND import_id = ?",
-                        (int(row_id), import_id))
-        if not row:
-            continue
-        copiati = []
-        try:
-            # M03: verifica, eventuale apparecchio creato al volo e stato
-            # della riga sono un'unica scrittura. Prima un errore a meta'
-            # poteva lasciare la scheda nuova senza la sua verifica.
-            with transazione():
-                data = json.loads(row['dati_estratti'])
-
-                # Bug K: skip error items produced during page analysis
-                if data.get('_errore'):
-                    execute("UPDATE import_preview SET stato = 'rejected', "
-                            "note_revisione = 'Errore analisi pagina' WHERE id = ?",
-                            (int(row_id),))
-                    errors += 1
-                    continue
-
-                # M14: validazione di dominio condivisa con il form, prima di
-                # creare apparecchi o copiare allegati per una riga da scartare.
-                # Un esito assente o incomprensibile non diventa piu' 'positivo'.
-                data, errori = valida_verifica(data)
-                if errori:
-                    raise ValueError(messaggio_errori(errori))
-
-                # Risoluzione apparecchio: crea nuovo, override manuale, o match AI
-                crea_nuovo = request.form.get(f'crea_nuovo_{row_id}') == '1'
-
-                if crea_nuovo:
-                    n_marca = request.form.get(f'nuovo_marca_{row_id}', '').strip()
-                    n_modello = request.form.get(f'nuovo_modello_{row_id}', '').strip()
-                    n_matricola = request.form.get(f'nuovo_matricola_{row_id}', '').strip()
-                    n_descrizione = request.form.get(f'nuovo_descrizione_{row_id}', '').strip()
-                    n_divisione_id = request.form.get(f'nuovo_divisione_id_{row_id}', type=int)
-
-                    if not (n_marca and n_modello and n_matricola and n_divisione_id):
-                        raise ValueError(
-                            "Marca, modello, matricola e divisione sono obbligatori "
-                            "per creare un nuovo apparecchio"
-                        )
-
-                    # La divisione arriva dal form: struttura *e* assegnazione.
-                    # Il controllo precedente si fermava alla struttura, cosi' un
-                    # ruolo 'utente' creava schede in qualunque reparto del tenant.
-                    div_check = divisione_accessibile(n_divisione_id)
-                    if not div_check or not div_check['attiva']:
-                        raise ValueError("Divisione non accessibile")
-
-                    cur = execute(
-                        """INSERT INTO apparecchi
-                           (divisione_id, struttura_id, matricola, marca, modello, descrizione, created_by)
-                           VALUES (?,?,?,?,?,?,?)""",
-                        (n_divisione_id, div_check['struttura_id'],
-                         n_matricola, n_marca, n_modello, n_descrizione or None, g.user['id'])
-                    )
-                    apparecchio_id = cur.lastrowid
-                    log_attivita(g.user['id'], 'creazione', 'apparecchi', apparecchio_id,
-                                 f"Creato da import verifica: {n_marca} {n_modello} ({n_matricola})",
-                                 request.remote_addr,
-                                 struttura_id=div_check['struttura_id'])
-                else:
-                    app_override = request.form.get(f'apparecchio_id_{row_id}')
-                    if app_override:
-                        try:
-                            apparecchio_id = int(app_override)
-                        except (ValueError, TypeError):
-                            apparecchio_id = None
-                        # L'override arriva dal form: verifica struttura e divisione
-                        # per ogni ruolo (prima admin/superadmin non erano controllati).
-                        if apparecchio_id and not apparecchio_accessibile(apparecchio_id):
-                            apparecchio_id = None
-                    else:
-                        apparecchio_id = row['apparecchio_match_id']
-                        # Stesso motivo di _execute_verbali: il match automatico
-                        # non e' gia' verificato nello scope di chi esegue
-                        # l'import, va controllato qui come l'override manuale.
-                        if apparecchio_id and not apparecchio_accessibile(apparecchio_id):
-                            apparecchio_id = None
-
-                if not apparecchio_id:
-                    execute("UPDATE import_preview SET stato = 'rejected', "
-                            "note_revisione = 'Nessun apparecchio associato' WHERE id = ?",
-                            (int(row_id),))
-                    errors += 1
-                    continue
-
-                data_verifica = data['data_verifica']
-                esito = data['esito']
-
-                # Copy page PDF to verifiche folder if available
-                documento_path = None
-                page_file = data.get('_page_file')
-                if page_file:
-                    src = os.path.join(current_app.config['UPLOADS_PATH'], page_file)
-                    if os.path.exists(src):
-                        verifiche_dir, verifiche_prefix = upload_subdir(
-                            'verifiche', import_rec.get('struttura_id'))
-                        dest_name = f"{batch_ts}_{idx}_{os.path.basename(page_file)}"
-                        dest = os.path.join(verifiche_dir, dest_name)
-                        shutil.copy2(src, dest)
-                        copiati.append(dest)
-                        documento_path = f"{verifiche_prefix}/{dest_name}"
-
-                periodicita = data['periodicita_giorni']
-                prossima = data['prossima_scadenza']
-                if not prossima:
-                    try:
-                        d = datetime.strptime(data_verifica, '%Y-%m-%d')
-                        d += timedelta(days=periodicita)
-                        prossima = d.strftime('%Y-%m-%d')
-                    except ValueError:
-                        pass
-
-                cursor = execute(
-                    """INSERT INTO verifiche
-                       (apparecchio_id, data_verifica, prossima_scadenza,
-                        periodicita_giorni, esito, tecnico_ditta, note,
-                        documento_path, created_by)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        apparecchio_id,
-                        data_verifica,
-                        prossima,
-                        periodicita,
-                        esito,
-                        data.get('tecnico_ditta'),
-                        data.get('note'),
-                        documento_path,
-                        g.user['id']
-                    )
-                )
-                execute("UPDATE import_preview SET stato = 'imported' WHERE id = ?", (int(row_id),))
-            imported += 1
-        except Exception as e:
-            _rimuovi_file_copiati(copiati)
-            execute("UPDATE import_preview SET stato = 'rejected', note_revisione = ? WHERE id = ?",
-                    (str(e), int(row_id)))
-            errors += 1
-
-    return imported, errors
 
 
 @import_bp.route('/import/storico')
@@ -1503,8 +1136,9 @@ def email_conferma(id):
         execute(
             """INSERT INTO manutenzioni
                (apparecchio_id, tipo, data_intervento, prossima_scadenza,
-                periodicita_giorni, tecnico_ditta, descrizione, esito, costo, created_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                periodicita_giorni, tecnico_ditta, descrizione, esito, costo, created_by,
+                import_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 apparecchio_id,
                 tipo,
@@ -1515,7 +1149,8 @@ def email_conferma(id):
                 request.form.get('descrizione') or None,
                 request.form.get('esito') or None,
                 costo,
-                g.user['id']
+                g.user['id'],
+                id
             )
         )
 

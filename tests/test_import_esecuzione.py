@@ -1,0 +1,270 @@
+"""L'esecuzione di un import fuori dalla richiesta HTTP.
+
+Dalla 3.0.0 un import puo' essere confermato anche dal flusso della posta e
+dallo scheduler, dove non esistono `g` ne' `request`: chi esegue arriva come
+`Esecutore` esplicito, le scelte fatte a mano come `Scelte`. Ogni riga
+inserita porta l'`import_id` da cui nasce, base dell'annullamento.
+"""
+import json
+
+import pytest
+from werkzeug.security import generate_password_hash
+
+from import_esecuzione import Esecutore, Scelte, chiudi_import, esegui_import
+
+
+def entra(client, indirizzo):
+    client.post('/login', data={'email': indirizzo, 'password': 'Passw0rd!'})
+
+
+@pytest.fixture
+def ambiente(app):
+    """Struttura A con due divisioni, un apparecchio, un admin e un tecnico;
+    struttura B con il suo admin, estraneo all'apparecchio."""
+    from models import execute
+    with app.app_context():
+        sid = execute("INSERT INTO strutture (nome,codice,attiva) VALUES ('Clinica A','EA',1)").lastrowid
+        sid_b = execute("INSERT INTO strutture (nome,codice,attiva) VALUES ('Clinica B','EB',1)").lastrowid
+        d1 = execute("INSERT INTO divisioni (nome,codice,struttura_id) VALUES ('Div 1','ED1',?)", (sid,)).lastrowid
+        d2 = execute("INSERT INTO divisioni (nome,codice,struttura_id) VALUES ('Div 2','ED2',?)", (sid,)).lastrowid
+        execute("INSERT INTO divisioni (nome,codice,struttura_id) VALUES ('Div B','EDB',?)", (sid_b,))
+        pw = generate_password_hash('Passw0rd!')
+        admin = execute(
+            "INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,struttura_id,primo_accesso) "
+            "VALUES ('adminesec@i.it',?,'A','A','admin',?,0)", (pw, sid)).lastrowid
+        admin_b = execute(
+            "INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,struttura_id,primo_accesso) "
+            "VALUES ('adminesecb@i.it',?,'A','B','admin',?,0)", (pw, sid_b)).lastrowid
+        tecnico = execute(
+            "INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,primo_accesso) "
+            "VALUES ('tecesec@i.it',?,'T','A','tecnico',0)", (pw,)).lastrowid
+        execute("INSERT INTO tecnici_strutture (tecnico_id,struttura_id) VALUES (?,?)", (tecnico, sid))
+        aid = execute(
+            "INSERT INTO apparecchi (divisione_id,struttura_id,matricola,marca,modello,"
+            "descrizione,ubicazione,stato) "
+            "VALUES (?,?,'ESI-001','Acme','Uno','Monitor','Sala 1','funzionante')", (d1, sid)
+        ).lastrowid
+    return {'sid': sid, 'sid_b': sid_b, 'd1': d1, 'd2': d2, 'admin': admin,
+            'admin_b': admin_b, 'tecnico': tecnico, 'aid': aid}
+
+
+def _import_con_righe(app, ambiente, tipo, righe):
+    """Un import in anteprima (`completed`, `completed_at NULL`) con le sue
+    righe. `righe`: lista di (dati, apparecchio_match_id). Restituisce
+    (record, ids delle righe)."""
+    from models import execute, query_one
+    with app.app_context():
+        import_id = execute(
+            """INSERT INTO import_history
+               (tipo_import, filename, filepath, divisione_id, struttura_id, stato, imported_by)
+               VALUES (?, 'f.csv', 'x/f.csv', ?, ?, 'completed', ?)""",
+            (tipo, ambiente['d1'], ambiente['sid'], ambiente['admin'])
+        ).lastrowid
+        ids = []
+        for numero, (dati, match) in enumerate(righe, start=1):
+            ids.append(execute(
+                """INSERT INTO import_preview
+                   (import_id, riga_numero, dati_estratti, apparecchio_match_id,
+                    match_confidence, stato)
+                   VALUES (?, ?, ?, ?, 1.0, 'pending')""",
+                (import_id, numero, json.dumps(dati), match)
+            ).lastrowid)
+        rec = query_one("SELECT * FROM import_history WHERE id = ?", (import_id,))
+    return rec, ids
+
+
+def _nuove_schede():
+    return [
+        ({'marca': 'Beta', 'modello': 'B1', 'matricola': 'NUOVA-1'}, None),
+        ({'marca': 'Beta', 'modello': 'B2', 'matricola': 'NUOVA-2'}, None),
+    ]
+
+
+def _uploads(app):
+    return app.config['UPLOADS_PATH']
+
+
+def test_esecuzione_senza_richiesta(app, ambiente):
+    from models import query_all
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    with app.app_context():
+        esito = esegui_import(rec, ids, Esecutore(ambiente['admin'], 'admin', ambiente['sid']),
+                              uploads_path=_uploads(app))
+        schede = query_all("SELECT * FROM apparecchi WHERE matricola LIKE 'NUOVA-%'")
+    assert esito.importate == 2 and esito.errori == 0
+    assert len(esito.apparecchi_inseriti) == 2
+    assert {s['created_by'] for s in schede} == {ambiente['admin']}
+    assert {s['struttura_id'] for s in schede} == {ambiente['sid']}
+
+
+def test_import_id_sulle_righe_inserite(app, ambiente):
+    from models import query_all
+    esecutore = Esecutore(ambiente['admin'], 'admin', ambiente['sid'])
+
+    rec_inv, ids_inv = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    rec_ver, ids_ver = _import_con_righe(app, ambiente, 'verifica_elettrica', [
+        ({'matricola': 'CREA-1', 'data_verifica': '2026-01-10', 'esito': 'positivo'}, None),
+    ])
+    rec_man, ids_man = _import_con_righe(app, ambiente, 'verbale_manutenzione', [
+        ({'matricola': 'ESI-001', 'tipo': 'preventiva', 'data_intervento': '2026-02-01'},
+         ambiente['aid']),
+    ])
+    scelte = Scelte(apparecchio={}, crea_nuovo={ids_ver[0]: {
+        'marca': 'Gamma', 'modello': 'G1', 'matricola': 'CREA-1',
+        'descrizione': 'Nuovo', 'divisione_id': ambiente['d1']}})
+
+    with app.app_context():
+        e_inv = esegui_import(rec_inv, ids_inv, esecutore, uploads_path=_uploads(app))
+        e_ver = esegui_import(rec_ver, ids_ver, esecutore, scelte, uploads_path=_uploads(app))
+        e_man = esegui_import(rec_man, ids_man, esecutore, uploads_path=_uploads(app))
+        app_inv = query_all("SELECT import_id FROM apparecchi WHERE matricola LIKE 'NUOVA-%'")
+        app_ver = query_all("SELECT import_id FROM apparecchi WHERE matricola = 'CREA-1'")
+        verifiche = query_all("SELECT id, import_id FROM verifiche")
+        manutenzioni = query_all("SELECT id, import_id FROM manutenzioni")
+
+    assert e_inv.importate == 2 and e_ver.importate == 1 and e_man.importate == 1
+    assert {r['import_id'] for r in app_inv} == {rec_inv['id']}
+    assert {r['import_id'] for r in app_ver} == {rec_ver['id']}
+    assert {r['import_id'] for r in verifiche} == {rec_ver['id']}
+    assert {r['import_id'] for r in manutenzioni} == {rec_man['id']}
+    assert e_ver.verifiche_inserite == [verifiche[0]['id']]
+    assert len(e_ver.apparecchi_inseriti) == 1
+    assert e_man.manutenzioni_inserite == [manutenzioni[0]['id']]
+
+
+def test_apparecchio_invariato_non_aggiornato(app, ambiente):
+    from models import query_one
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', [
+        ({'descrizione': 'Altro testo', 'ubicazione': 'Sala 1'}, ambiente['aid']),
+    ])
+    with app.app_context():
+        esito = esegui_import(rec, ids, Esecutore(ambiente['admin'], 'admin', ambiente['sid']),
+                              uploads_path=_uploads(app))
+        scheda = query_one("SELECT * FROM apparecchi WHERE id = ?", (ambiente['aid'],))
+    assert esito.importate == 1
+    assert esito.apparecchi_invariati == [ambiente['aid']]
+    assert esito.apparecchi_aggiornati == []
+    assert scheda['updated_by'] is None
+    assert scheda['descrizione'] == 'Monitor'
+
+
+def test_apparecchio_aggiornato_elencato(app, ambiente):
+    from models import query_one
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', [
+        ({'ubicazione': 'Sala 2'}, ambiente['aid']),
+    ])
+    with app.app_context():
+        esito = esegui_import(rec, ids, Esecutore(ambiente['admin'], 'admin', ambiente['sid']),
+                              uploads_path=_uploads(app))
+        scheda = query_one("SELECT * FROM apparecchi WHERE id = ?", (ambiente['aid'],))
+    assert esito.apparecchi_aggiornati == [ambiente['aid']]
+    assert esito.apparecchi_invariati == []
+    assert scheda['updated_by'] == ambiente['admin']
+    assert scheda['ubicazione'] == 'Sala 2'
+
+
+def test_esecutore_di_altra_struttura_non_tocca_l_apparecchio(app, ambiente):
+    from models import query_one
+    rec, ids = _import_con_righe(app, ambiente, 'verifica_elettrica', [
+        ({'matricola': 'ESI-001', 'data_verifica': '2026-01-10', 'esito': 'positivo'},
+         ambiente['aid']),
+    ])
+    with app.app_context():
+        esito = esegui_import(rec, ids,
+                              Esecutore(ambiente['admin_b'], 'admin', ambiente['sid_b']),
+                              uploads_path=_uploads(app))
+        n = query_one("SELECT COUNT(*) AS n FROM verifiche")['n']
+        riga = query_one("SELECT stato FROM import_preview WHERE id = ?", (ids[0],))
+    assert esito.importate == 0 and esito.errori == 1
+    assert n == 0
+    assert riga['stato'] == 'rejected'
+
+
+def test_tipo_import_sconosciuto(app, ambiente):
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    rec = dict(rec, tipo_import='sconosciuto')
+    with app.app_context():
+        with pytest.raises(ValueError):
+            esegui_import(rec, ids, Esecutore(ambiente['admin'], 'admin', ambiente['sid']),
+                          uploads_path=_uploads(app))
+
+
+def test_chiudi_import_automatico(app, ambiente):
+    from models import execute, query_one
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    esecutore = Esecutore(ambiente['tecnico'], 'tecnico', ambiente['sid'])
+    with app.app_context():
+        execute("UPDATE import_history SET attesa_inventario_fino = '2026-12-04 10:00:00' "
+                "WHERE id = ?", (rec['id'],))
+        esito = esegui_import(rec, ids, esecutore, uploads_path=_uploads(app))
+        chiudi_import(rec, esito, esecutore, automatica=True)
+        dopo = query_one("SELECT * FROM import_history WHERE id = ?", (rec['id'],))
+        log = query_one("SELECT * FROM log_attivita ORDER BY id DESC LIMIT 1")
+    assert (dopo['conferma_automatica'], dopo['attesa_inventario_fino']) == (1, None)
+    assert dopo['completed_at']
+    assert dopo['stato'] == 'completed'
+    assert (dopo['righe_importate'], dopo['righe_errori']) == (2, 0)
+    assert log['azione'] == 'import_automatico'
+    assert log['struttura_id'] == ambiente['sid']
+    assert log['utente_id'] == ambiente['tecnico']
+    assert log['entita_id'] == rec['id']
+
+
+def test_chiudi_import_manuale(app, ambiente):
+    from models import query_one
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    esecutore = Esecutore(ambiente['admin'], 'admin', ambiente['sid'])
+    with app.app_context():
+        esito = esegui_import(rec, ids, esecutore, uploads_path=_uploads(app))
+        chiudi_import(rec, esito, esecutore)
+        dopo = query_one("SELECT * FROM import_history WHERE id = ?", (rec['id'],))
+        log = query_one("SELECT * FROM log_attivita ORDER BY id DESC LIMIT 1")
+    assert dopo['conferma_automatica'] == 0
+    assert log['azione'] == 'import_esecuzione'
+
+
+def test_rotta_esegui_invariata(client, app, ambiente):
+    from models import query_all, query_one
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    entra(client, 'adminesec@i.it')
+    risposta = client.post(f'/import/{rec["id"]}/esegui',
+                           data={'selected': [str(i) for i in ids]})
+    assert risposta.status_code == 302
+    assert '/apparecchi' in risposta.headers['Location']
+    pagina = client.get(risposta.headers['Location']).data.decode('utf-8')
+    assert 'Import completato: 2 importati, 0 errori.' in pagina
+    with app.app_context():
+        schede = query_all("SELECT import_id FROM apparecchi WHERE matricola LIKE 'NUOVA-%'")
+        dopo = query_one("SELECT * FROM import_history WHERE id = ?", (rec['id'],))
+        log = query_one("SELECT * FROM log_attivita WHERE azione = 'import_esecuzione' "
+                        "ORDER BY id DESC LIMIT 1")
+    assert {s['import_id'] for s in schede} == {rec['id']}
+    assert dopo['completed_at'] and dopo['conferma_automatica'] == 0
+    assert log['struttura_id'] == ambiente['sid']
+
+
+def test_conferma_email_scrive_import_id(client, app, ambiente):
+    from models import execute, query_one
+    with app.app_context():
+        import_id = execute(
+            """INSERT INTO import_history
+               (tipo_import, filename, filepath, struttura_id, stato, imported_by)
+               VALUES ('verbale_email', 'v.pdf', 'x/v.pdf', ?, 'pending', ?)""",
+            (ambiente['sid'], ambiente['admin'])
+        ).lastrowid
+        preview_id = execute(
+            """INSERT INTO import_preview
+               (import_id, riga_numero, dati_estratti, stato)
+               VALUES (?, 1, '{"matricola":"ESI-001"}', 'pending')""",
+            (import_id,)
+        ).lastrowid
+    entra(client, 'adminesec@i.it')
+    client.post(f'/import/email/{import_id}/conferma', data={
+        'preview_id': str(preview_id), 'apparecchio_id': str(ambiente['aid']),
+        'tipo': 'preventiva', 'data_intervento': '2026-03-01',
+    })
+    with app.app_context():
+        manutenzione = query_one("SELECT * FROM manutenzioni WHERE apparecchio_id = ?",
+                                 (ambiente['aid'],))
+    assert manutenzione is not None
+    assert manutenzione['import_id'] == import_id
