@@ -244,6 +244,7 @@ CREATE TABLE IF NOT EXISTS apparecchi (
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   struttura_id INTEGER NOT NULL,
+  import_id INTEGER REFERENCES import_history(id) ON DELETE SET NULL,
   UNIQUE(struttura_id, modello, matricola),
   FOREIGN KEY (struttura_id) REFERENCES strutture(id),
   FOREIGN KEY (divisione_id) REFERENCES divisioni(id),
@@ -277,6 +278,7 @@ CREATE TABLE IF NOT EXISTS manutenzioni (
   verbale_path TEXT,
   created_by INTEGER,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  import_id INTEGER REFERENCES import_history(id) ON DELETE SET NULL,
   FOREIGN KEY (apparecchio_id) REFERENCES apparecchi(id) ON DELETE CASCADE,
   FOREIGN KEY (created_by) REFERENCES utenti(id)
 );
@@ -338,6 +340,7 @@ CREATE TABLE IF NOT EXISTS verifiche (
   documento_path TEXT,
   created_by INTEGER,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  import_id INTEGER REFERENCES import_history(id) ON DELETE SET NULL,
   FOREIGN KEY (apparecchio_id) REFERENCES apparecchi(id) ON DELETE CASCADE,
   FOREIGN KEY (created_by) REFERENCES utenti(id)
 );
@@ -366,6 +369,11 @@ CREATE TABLE IF NOT EXISTS import_history (
   imported_by INTEGER,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   completed_at DATETIME,
+  hash_sha256 TEXT,
+  conferma_automatica INTEGER NOT NULL DEFAULT 0,
+  riconoscimento TEXT,
+  attesa_inventario_fino TEXT,
+  annullato_il TEXT,
   FOREIGN KEY (divisione_id) REFERENCES divisioni(id),
   FOREIGN KEY (struttura_id) REFERENCES strutture(id),
   FOREIGN KEY (imported_by) REFERENCES utenti(id)
@@ -729,4 +737,4 @@ CREATE INDEX IF NOT EXISTS idx_uso_ia_principale_struttura ON uso_ia_principale(
 -- ============================================
 -- VERSIONE SCHEMA
 -- ============================================
-PRAGMA user_version = 291;
+PRAGMA user_version = 300;

@@ -31,6 +31,8 @@ from schema_impianti import (
 )
 # Parte IA dello schema (2.9.1), condivisa allo stesso modo.
 from schema_ia import SCHEMA_VERSION_IA, crea_tabelle_ia, tabelle_ia_presenti
+from schema_import_email import (SCHEMA_VERSION_IMPORT_EMAIL, colonne_import_email_presenti,
+                                 crea_colonne_import_email)
 
 # Su Windows la console non è UTF-8: senza questo, stampare accenti o
 # caratteri di riquadro fa fallire lo script con UnicodeEncodeError
@@ -1228,6 +1230,21 @@ def _apply_v2_9_1(conn, config):
     ok('  IA: strutture.ia_principale_consentita e tabella uso_ia_principale presenti')
 
 
+# ============================================================================
+# v3.0.0 — Import automatico via email: colonne e indici
+# ============================================================================
+
+def _applied_v3_0_0(conn):
+    return colonne_import_email_presenti(conn)
+
+
+def _apply_v3_0_0(conn, config):
+    crea_colonne_import_email(conn)
+    conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION_IMPORT_EMAIL}')
+    conn.commit()
+    ok('  Import email: import_id, hash, conferma automatica, attesa, annullamento presenti')
+
+
 # ---------------------------------------------------------------------------
 # Registro migrazioni in ordine
 # ---------------------------------------------------------------------------
@@ -1248,6 +1265,9 @@ MIGRATIONS = [
     Migration('v2.9.1', SCHEMA_VERSION_IA,
                              'IA: interruttore strutture.ia_principale_consentita, registro uso_ia_principale',
                                                                                                           _applied_v2_9_1, _apply_v2_9_1),
+    Migration('v3.0.0', SCHEMA_VERSION_IMPORT_EMAIL,
+                             'Import automatico via email: import_id sulle righe, hash, conferma automatica, attesa, annullamento',
+                                                                                                          _applied_v3_0_0, _apply_v3_0_0),
 ]
 
 # ---------------------------------------------------------------------------

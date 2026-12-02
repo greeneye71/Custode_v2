@@ -134,7 +134,7 @@ def test_user_version_291(app):
     with app.app_context():
         db = models.get_db()
         assert SCHEMA_VERSION_IA == 291
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 291 == SCHEMA_VERSION_CORRENTE
+        assert db.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION_CORRENTE
 
 
 def test_tabella_e_colonne(app):
@@ -163,7 +163,7 @@ def test_versione_non_sale_senza_la_tabella(app):
             models.crea_tabelle_ia = originale
         assert db.execute('PRAGMA user_version').fetchone()[0] == 271
         models.apply_schema_updates()
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 291
+        assert db.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION_CORRENTE
 
 
 def _normalizza(sql):
@@ -219,7 +219,8 @@ def test_migrate_porta_a_291(tmp_path):
 
 def test_backup_291_accettato(app, tmp_path):
     import backup_service
-    for versione, accettato in ((291, True), (292, False)):
+    for versione, accettato in ((SCHEMA_VERSION_CORRENTE, True),
+                                 (SCHEMA_VERSION_CORRENTE + 1, False)):
         copia = tmp_path / f'b{versione}.sqlite'
         shutil.copy2(app.config['DATABASE_PATH'], copia)
         conn = sqlite3.connect(str(copia))

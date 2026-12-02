@@ -66,6 +66,6 @@ def test_versione_2_9_3():
         assert json.load(f)['version'] == '2.9.3'
 
 
-def test_2_9_3_non_cambia_lo_schema():
+def test_3_0_0_alza_lo_schema_a_300():
     from schema_ia import SCHEMA_VERSION_CORRENTE
-    assert SCHEMA_VERSION_CORRENTE == 291
+    assert SCHEMA_VERSION_CORRENTE == 300
