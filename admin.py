@@ -22,7 +22,7 @@ from auth import (admin_required, superadmin_required,
                   tecnico_o_admin_required, operazione_globale_required)
 from models import (query_one, query_all, execute, log_attivita, get_db,
                     formatta_token)
-from ai_service import (AI_PROVIDERS, AI_PROVIDER_DEFAULTS, _PROVIDER_CLOUD,
+from ai_service import (AI_PROVIDERS, AI_PROVIDER_DEFAULTS, PROVIDER_CLOUD,
                         cataloghi_per_pagina, chiave_catalogo, modelli_con_capacita,
                         capacita_modello)
 from sicurezza_url import valida_url_ai_locale
@@ -979,7 +979,7 @@ def aggiorna_modelli():
     dati = request.get_json(silent=True) or request.form
     provider = (dati.get('provider') or '').strip()
     config = load_config()
-    if provider in _PROVIDER_CLOUD:
+    if provider in PROVIDER_CLOUD:
         credenziale = ((dati.get('api_key') or '').strip()
                        or ai_chiavi.valore_globale(config, f'{provider}_api_key', ''))
     else:
@@ -990,7 +990,7 @@ def aggiorna_modelli():
     if not esito['ok']:
         return jsonify(esito), stato_http
 
-    if esito.pop('_da_api') and provider in _PROVIDER_CLOUD:
+    if esito.pop('_da_api') and provider in PROVIDER_CLOUD:
         config[chiave_catalogo(provider)] = {
             'modelli': [m['id'] for m in esito['modelli']],
             'aggiornato_il': esito['aggiornato_il'],

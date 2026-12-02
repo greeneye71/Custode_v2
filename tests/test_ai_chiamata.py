@@ -11,7 +11,7 @@ import pytest
 
 import ai_service
 from ai_service import (
-    RispostaIA, RispostaTroncata, UsoIA,
+    ErroreReteIA, RispostaIA, RispostaTroncata, UsoIA,
     _chiama_ia, _parametri_openai, _thinking_gemini,
 )
 
@@ -166,7 +166,7 @@ def test_retry_su_429_e_503_poi_ok(monkeypatch, attese):
 def test_read_timeout_ritentato_una_sola_volta(monkeypatch, attese):
     # Una generazione scaduta e' gia' pagata: un solo nuovo tentativo.
     finto = _usa(monkeypatch, httpx.ReadTimeout('scaduto'))
-    with pytest.raises(httpx.ReadTimeout):
+    with pytest.raises(ErroreReteIA):
         _chiama_ia(CFG_OPENAI, 's', 'u', modello='gpt-4.1', max_tokens=10)
     assert len(finto.chiamate) == 2
     assert attese == [2]
@@ -180,7 +180,7 @@ def test_read_timeout_poi_ok(monkeypatch, attese):
 
 def test_altri_timeout_senza_response_ritentati_tre_volte(monkeypatch, attese):
     finto = _usa(monkeypatch, httpx.ConnectTimeout('scaduto'))
-    with pytest.raises(httpx.ConnectTimeout):
+    with pytest.raises(ErroreReteIA):
         _chiama_ia(CFG_OPENAI, 's', 'u', modello='gpt-4.1', max_tokens=10)
     assert attese == [2, 6, 15]
     assert len(finto.chiamate) == 4
@@ -456,3 +456,43 @@ def test_altri_4xx_taglio_a_300(monkeypatch, attese):
 def test_nessun_url_nel_messaggio(monkeypatch, attese):
     _usa(monkeypatch, (400, {'error': {'message': 'ko'}}))
     assert 'esempio.test' not in str(_errore(CFG_OPENAI))
+
+
+def test_read_timeout_ripetuto_messaggio_leggibile(monkeypatch, attese):
+    _usa(monkeypatch, httpx.ReadTimeout('scaduto'))
+    with pytest.raises(ErroreReteIA) as info:
+        _chiama_ia(CFG_OPENAI, 's', 'u', modello='gpt-4.1', max_tokens=10)
+    assert str(info.value) == 'Il provider OpenAI non risponde (timeout)'
+    assert info.value.timeout is True and info.value.provider == 'OpenAI'
+
+
+def test_connect_timeout_e_un_timeout(monkeypatch, attese):
+    _usa(monkeypatch, httpx.ConnectTimeout('scaduto'))
+    with pytest.raises(ErroreReteIA) as info:
+        _chiama_ia(CFG_GEMINI, 's', 'u', modello='gemini-2.0-flash', max_tokens=10)
+    assert str(info.value) == 'Il provider Gemini non risponde (timeout)'
+    assert attese == [2, 6, 15]
+
+
+def test_connessione_rifiutata_dopo_i_tentativi(monkeypatch, attese):
+    finto = _usa(monkeypatch, httpx.ConnectError('http://10.0.0.5:11434/v1 rifiutata'))
+    with pytest.raises(ErroreReteIA) as info:
+        _chiama_ia(CFG_OPENAI, 's', 'u', modello='gpt-4.1', max_tokens=10)
+    assert str(info.value) == 'Il provider OpenAI non risponde (connessione non riuscita)'
+    assert info.value.timeout is False
+    assert '10.0.0.5' not in str(info.value)
+    assert len(finto.chiamate) == 4
+
+
+def test_errore_rete_provider_locale(monkeypatch, attese):
+    _usa(monkeypatch, httpx.ConnectError('x'))
+    with pytest.raises(ErroreReteIA) as info:
+        _chiama_ia(CFG_LOCALE, 's', 'u', modello='llama3', max_tokens=10)
+    assert str(info.value) == 'Il server IA locale non risponde (connessione non riuscita)'
+    assert info.value.provider is None
+
+
+def test_errore_rete_e_ancora_un_transport_error(monkeypatch, attese):
+    _usa(monkeypatch, httpx.ConnectError('x'))
+    with pytest.raises(httpx.TransportError):
+        _chiama_ia(CFG_OPENAI, 's', 'u', modello='gpt-4.1', max_tokens=10)

@@ -465,7 +465,7 @@ def _estrai_gemini(dati):
                       motivo, motivo == 'MAX_TOKENS')
 
 
-_PROVIDER_CLOUD = {
+PROVIDER_CLOUD = {
     'anthropic': (_richiesta_anthropic, _estrai_anthropic),
     'openai':    (_richiesta_openai, _estrai_openai),
     'gemini':    (_richiesta_gemini, _estrai_gemini),
@@ -494,7 +494,7 @@ _CAPACITA = {
 def capacita_modello(provider, modello):
     """LEGGE_PDF, SOLO_TESTO o NON_VERIFICATO. I provider locali ricevono
     sempre testo: _richiesta_locale non manda PDF."""
-    if provider not in _PROVIDER_CLOUD:
+    if provider not in PROVIDER_CLOUD:
         return SOLO_TESTO
     nome = (modello or '').lower()
     if nome:
@@ -507,7 +507,7 @@ def capacita_modello(provider, modello):
 def modello_effettivo(cfg_ia, modello):
     """Il modello che riceve davvero la chiamata: per i provider locali e'
     `local_model`, qualunque sia il modello di import o email."""
-    if cfg_ia.get('provider') in _PROVIDER_CLOUD:
+    if cfg_ia.get('provider') in PROVIDER_CLOUD:
         return modello
     return cfg_ia.get('local_model') or modello
 
@@ -554,7 +554,7 @@ def leggi_catalogo(config, provider):
     """{'modelli': [id, ...], 'aggiornato_il': 'YYYY-MM-DD' | None}. Vuoto per
     i provider locali e per un valore assente o malformato."""
     vuoto = {'modelli': [], 'aggiornato_il': None}
-    if provider not in _PROVIDER_CLOUD:
+    if provider not in PROVIDER_CLOUD:
         return vuoto
     valore = (config or {}).get(chiave_catalogo(provider))
     if not isinstance(valore, dict) or not isinstance(valore.get('modelli'), list):
@@ -572,7 +572,7 @@ def cataloghi_per_pagina(config):
     """Per ogni provider cloud il catalogo salvato con le capacita', come lo
     usano i menu delle pagine di configurazione."""
     pagina = {}
-    for provider in _PROVIDER_CLOUD:
+    for provider in PROVIDER_CLOUD:
         catalogo = leggi_catalogo(config, provider)
         pagina[provider] = {'modelli': modelli_con_capacita(provider, catalogo['modelli']),
                             'aggiornato_il': catalogo['aggiornato_il']}
@@ -635,6 +635,12 @@ def budget_analisi(provider, modello, base):
     return base
 
 
+def budget_classificazione(provider, modello):
+    """max_tokens di una classificazione: la base, alzata come per le analisi
+    se il modello ragiona di default (il ragionamento consuma lo stesso tetto)."""
+    return budget_analisi(provider, modello, _MAX_TOKENS_CLASSIFICAZIONE)
+
+
 def _budget(cfg_ia, modello, base):
     return budget_analisi(cfg_ia.get('provider'), modello, base)
 
@@ -695,6 +701,23 @@ class ErroreProviderIA(httpx.HTTPStatusError):
         self.provider = provider
 
 
+class ErroreReteIA(httpx.TransportError):
+    """Errore di rete verso un provider, con un messaggio in italiano.
+
+    Sottoclasse di TransportError: chi intercetta quella continua a
+    funzionare. `provider` e' il nome visibile (None per il server locale),
+    `timeout` dice se la causa e' una scadenza. `str()` non contiene URL.
+    """
+
+    def __init__(self, messaggio, *, provider, timeout):
+        nome = _NOMI_PROVIDER.get(provider)
+        soggetto = f'Il provider {nome}' if nome else 'Il server IA locale'
+        causa = 'timeout' if timeout else 'connessione non riuscita'
+        super().__init__(f'{soggetto} non risponde ({causa})')
+        self.provider = nome
+        self.timeout = timeout
+
+
 def _testo_provider(risposta):
     errore = _corpo_errore(risposta)
     if isinstance(errore, dict):
@@ -744,6 +767,11 @@ def _messaggio_errore(errore, provider, modello, headers=None):
     return f'{messaggio}: {testo}' if testo else messaggio
 
 
+def _errore_rete(e, provider):
+    return ErroreReteIA(str(e), provider=provider,
+                        timeout=isinstance(e, httpx.TimeoutException))
+
+
 def _post_con_retry(url, headers, corpo, timeout, etichetta, provider=None, modello=None):
     read_timeout = 0
     for tentativo, ritardo in enumerate((*_RITARDI_RETRY, None), start=1):
@@ -755,7 +783,7 @@ def _post_con_retry(url, headers, corpo, timeout, etichetta, provider=None, mode
             if isinstance(e, httpx.ReadTimeout):
                 read_timeout += 1
                 if read_timeout > _MAX_RETRY_READ_TIMEOUT:
-                    raise
+                    raise _errore_rete(e, provider) from e
             if ritardo is None or not _ritentabile(e):
                 if isinstance(e, httpx.HTTPStatusError):
                     raise ErroreProviderIA(
@@ -763,7 +791,7 @@ def _post_con_retry(url, headers, corpo, timeout, etichetta, provider=None, mode
                         request=e.request, response=e.response,
                         status=e.response.status_code,
                         provider=_NOMI_PROVIDER.get(provider, 'server IA locale')) from e
-                raise
+                raise _errore_rete(e, provider) from e
             logger.warning('Chiamata IA %s: tentativo %d fallito (%s), nuovo tentativo fra %d s',
                            etichetta, tentativo, _descrivi_errore(e), ritardo)
             _attendi(ritardo)
@@ -778,14 +806,14 @@ def _chiama_ia(cfg_ia, sistema, testo_utente, *, modello, max_tokens,
     ValueError se l'URL locale non e' ammesso.
     """
     provider = cfg_ia.get('provider')
-    if provider in _PROVIDER_CLOUD:
-        costruisci, estrai = _PROVIDER_CLOUD[provider]
+    if provider in PROVIDER_CLOUD:
+        costruisci, estrai = PROVIDER_CLOUD[provider]
     else:
         # ollama, lmstudio, openai_compatible: il modello e' quello locale
         costruisci, estrai = _richiesta_locale, _estrai_openai
         modello = modello_effettivo(cfg_ia, modello)
     if timeout is None:
-        timeout = (_timeout_cloud(max_tokens) if provider in _PROVIDER_CLOUD
+        timeout = (_timeout_cloud(max_tokens) if provider in PROVIDER_CLOUD
                    else _TIMEOUT_LOCALE)
 
     url, headers, corpo = costruisci(cfg_ia, sistema, testo_utente, modello,
@@ -818,6 +846,7 @@ _MAX_CARATTERI_TESTO = 15000
 # (gpt-5*/o*, Gemini 2.5 Pro, Claude 5.x che ragiona di default) esaurivano i
 # 20-200 token di una classificazione prima di scrivere la parola. E' un
 # tetto, non un costo: un modello che risponde subito ne usa pochi lo stesso.
+# E' la base di budget_classificazione(), che lo alza per quei modelli.
 _MAX_TOKENS_CLASSIFICAZIONE = 2048
 
 
@@ -1247,13 +1276,14 @@ def _testo_classificazione(cfg_ia, sistema, testo_utente, modello, uso, pdf_path
     Una classificazione troncata non si butta: il parziale contiene spesso gia'
     la parola cercata, e i token sono contati comunque da _chiama_contando.
     """
+    budget = budget_classificazione(cfg_ia.get('provider'), modello)
     try:
         if pdf_path:
             risposta = _chiama_con_pdf(cfg_ia, sistema, testo_utente, pdf_path,
-                                       modello, _MAX_TOKENS_CLASSIFICAZIONE, uso)
+                                       modello, budget, uso)
         else:
             risposta = _chiama_contando(cfg_ia, sistema, testo_utente, modello,
-                                        _MAX_TOKENS_CLASSIFICAZIONE, uso)
+                                        budget, uso)
         return risposta.testo
     except RispostaTroncata as e:
         logger.warning('Classificazione troncata (%s): si usa il testo parziale', modello)

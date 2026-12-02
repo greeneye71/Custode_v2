@@ -19,7 +19,7 @@ from models import query_all, query_one, execute, log_attivita, get_db, \
     get_struttura_config_all, set_struttura_config, get_struttura_config, \
     upload_subdir, nome_file_unico, percorso_logo_struttura
 from ai_service import (ANTHROPIC_MODELS, GEMINI_MODELS, OPENAI_MODELS, AI_PROVIDERS,
-                        AI_PROVIDER_DEFAULTS, _PROVIDER_CLOUD, cataloghi_per_pagina,
+                        AI_PROVIDER_DEFAULTS, PROVIDER_CLOUD, cataloghi_per_pagina,
                         modelli_con_capacita, capacita_modello)
 from sicurezza_url import valida_url_ai_locale
 
@@ -967,8 +967,8 @@ def aggiorna_modelli_struttura(struttura_id):
     provider = (dati.get('provider') or '').strip()
     cfg = get_struttura_config_all(struttura_id)
     config_globale = current_app.config.get('APP_CONFIG') or {}
-    chiave = f'{provider}_api_key' if provider in _PROVIDER_CLOUD else 'ai_local_base_url'
-    credenziale = ((dati.get('api_key' if provider in _PROVIDER_CLOUD else 'local_base_url')
+    chiave = f'{provider}_api_key' if provider in PROVIDER_CLOUD else 'ai_local_base_url'
+    credenziale = ((dati.get('api_key' if provider in PROVIDER_CLOUD else 'local_base_url')
                     or '').strip()
                    or ai_chiavi.risolvi(chiave, cfg.get(chiave), config_globale) or '')
 

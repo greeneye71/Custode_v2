@@ -355,3 +355,20 @@ def test_import_fallito_per_credito_mostra_il_messaggio_italiano(
     assert riga['stato'] == 'failed'
     assert 'Credito OpenAI esaurito' in riga['errori_dettaglio']
     assert 'api.openai.com' not in riga['errori_dettaglio']
+
+
+@pytest.mark.parametrize('provider, modello, atteso', [
+    ('openai', 'gpt-5', 16000), ('openai', 'o3-mini', 16000),
+    ('gemini', 'gemini-2.5-pro', 16000), ('anthropic', 'claude-sonnet-5-5', 16000),
+    ('openai', 'gpt-4.1', 2048), ('gemini', 'gemini-2.0-flash', 2048),
+    ('anthropic', 'claude-haiku-4-5', 2048), ('ollama', 'llama3', 2048),
+])
+def test_budget_classificazione_segue_la_regola_di_budget_analisi(provider, modello, atteso):
+    assert ai_service.budget_classificazione(provider, modello) == atteso
+
+
+def test_classificazione_usa_il_budget_dei_modelli_che_ragionano(ia):
+    ia.tipo = 'manutenzione'
+    cfg = dict(CFG_ANTHROPIC, provider='openai')
+    ai_service.classify_email_document_type('documento qualsiasi', cfg, 'gpt-5')
+    assert ia.chiamate[0]['max_tokens'] == 16000
