@@ -338,3 +338,121 @@ def test_url_completions_gemini_inutilizzato_rimosso():
     """M3: la chiamata Gemini usa generateContent; l'URL OpenAI-compatibile
     non serve piu'."""
     assert not hasattr(ai_service, '_GEMINI_COMPLETIONS_URL')
+
+
+# --- errori del provider leggibili ------------------------------------------
+
+from ai_service import ErroreProviderIA
+
+
+def _errore(cfg, modello='m-test'):
+    with pytest.raises(ErroreProviderIA) as info:
+        _chiama_ia(cfg, 's', 'u', modello=modello, max_tokens=10)
+    return info.value
+
+
+def test_429_credito_esaurito_una_sola_chiamata(monkeypatch, attese):
+    finto = _usa(monkeypatch, (429, {'error': {
+        'type': 'insufficient_quota', 'code': 'credit_balance_exhausted',
+        'message': 'You exceeded your current quota'}}))
+    e = _errore(CFG_OPENAI)
+    assert len(finto.chiamate) == 1
+    assert attese == []
+    assert 'Credito OpenAI esaurito' in str(e)
+    assert isinstance(e, httpx.HTTPStatusError)
+    assert e.status == 429 and e.provider == 'OpenAI'
+    assert e.response.status_code == 429
+
+
+@pytest.mark.parametrize('marcatore', [
+    {'type': 'insufficient_quota'}, {'code': 'credit_balance_exhausted'},
+    {'code': 'billing_hard_limit_reached'}])
+def test_429_marcatori_quota(monkeypatch, attese, marcatore):
+    finto = _usa(monkeypatch, (429, {'error': marcatore}))
+    _errore(CFG_OPENAI)
+    assert len(finto.chiamate) == 1
+
+
+def test_429_rate_limit_ritentato_poi_troppe_richieste(monkeypatch, attese):
+    finto = _usa(monkeypatch, (429, {'error': {'type': 'rate_limit_exceeded'}}))
+    e = _errore(CFG_OPENAI)
+    assert len(finto.chiamate) == 4
+    assert attese == [2, 6, 15]
+    assert str(e) == 'Troppe richieste a OpenAI: riprova fra qualche minuto.'
+
+
+def test_429_corpo_non_json_ritentato(monkeypatch, attese):
+    risposta = httpx.Response(429, content=b'<html>',
+                              request=httpx.Request('POST', 'https://x.test/'))
+    monkeypatch.setattr(ai_service.httpx, 'post', lambda *a, **k: risposta)
+    _errore(CFG_OPENAI)
+    assert attese == [2, 6, 15]
+
+
+def test_gemini_429_resta_ritentato(monkeypatch, attese):
+    finto = _usa(monkeypatch, (429, {'error': {'status': 'RESOURCE_EXHAUSTED'}}))
+    e = _errore(CFG_GEMINI)
+    assert len(finto.chiamate) == 4
+    assert 'Troppe richieste a Gemini' in str(e)
+
+
+def test_402_credito(monkeypatch, attese):
+    _usa(monkeypatch, (402, {}))
+    assert 'Credito Anthropic esaurito' in str(_errore(CFG_ANTHROPIC))
+
+
+def test_400_anthropic_credit_balance(monkeypatch, attese):
+    _usa(monkeypatch, (400, {'error': {
+        'type': 'invalid_request_error',
+        'message': 'Your credit balance is too low to access the API'}}))
+    assert 'Credito Anthropic esaurito' in str(_errore(CFG_ANTHROPIC))
+
+
+@pytest.mark.parametrize('status', [401, 403])
+def test_401_403_messaggio_chiave_senza_chiave(monkeypatch, attese, status):
+    _usa(monkeypatch, (status, {'error': {
+        'message': 'Incorrect API key provided: sk-openai-finta. sk-proj-abcdefgh1234567890'}}))
+    e = _errore(CFG_OPENAI)
+    assert str(e) == 'Chiave API OpenAI non valida o senza permessi.'
+
+
+def test_404_nome_modello(monkeypatch, attese):
+    _usa(monkeypatch, (404, {'error': {'message': 'no'}}))
+    assert str(_errore(CFG_GEMINI, 'gemini-9')) == \
+        'Modello «gemini-9» non disponibile su Gemini.'
+
+
+def test_5xx_messaggio(monkeypatch, attese):
+    _usa(monkeypatch, (503, {}))
+    assert str(_errore(CFG_ANTHROPIC)) == \
+        'Servizio Anthropic non disponibile (HTTP 503): riprova più tardi.'
+
+
+def test_locale_nome_provider(monkeypatch, attese):
+    _usa(monkeypatch, (401, {}))
+    assert 'server IA locale' in str(_errore(CFG_LOCALE))
+
+
+def test_altri_4xx_messaggio_ripulito_dalle_chiavi(monkeypatch, attese):
+    _usa(monkeypatch, (400, {'error': {'message':
+        'bad: AIzaSyABCDEFGHIJKLMNOP1234 sk-proj-abcdefgh12345678 ok'}}))
+    testo = str(_errore(CFG_ANTHROPIC))
+    assert testo.startswith('Richiesta rifiutata da Anthropic (HTTP 400): bad:')
+    assert 'sk-' not in testo and 'AIza' not in testo
+
+
+def test_altri_4xx_tolto_il_valore_delle_intestazioni(monkeypatch, attese):
+    _usa(monkeypatch, (400, {'error': {'message': 'header sk-ant-finta errato'}}))
+    assert 'sk-ant-finta' not in str(_errore(CFG_ANTHROPIC))
+    _usa(monkeypatch, (400, {'error': {'message': 'chiave-gemini-finta errata'}}))
+    assert 'chiave-gemini-finta' not in str(_errore(CFG_GEMINI))
+
+
+def test_altri_4xx_taglio_a_300(monkeypatch, attese):
+    _usa(monkeypatch, (422, {'error': {'message': 'x' * 1000}}))
+    assert len(str(_errore(CFG_OPENAI))) < 400
+
+
+def test_nessun_url_nel_messaggio(monkeypatch, attese):
+    _usa(monkeypatch, (400, {'error': {'message': 'ko'}}))
+    assert 'esempio.test' not in str(_errore(CFG_OPENAI))

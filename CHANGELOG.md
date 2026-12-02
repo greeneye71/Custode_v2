@@ -88,6 +88,11 @@ aggiornamento non cambia.
 
 - Monitor email: funziona con qualunque provider configurato, non solo
   Anthropic (vedi sopra per l'effetto sull'arretrato).
+- Errori dei provider IA: un 429 per credito o quota esauriti non viene piu'
+  ritentato (si aspettavano 23 secondi per niente) e l'utente vede un messaggio
+  in italiano (chiave non valida, credito esaurito, troppe richieste, modello
+  non disponibile, servizio non disponibile) invece dell'errore HTTP tecnico,
+  senza URL, intestazioni o chiavi.
 - Scheduler: il controllo posta gira dentro il contesto applicativo.
 
 ---

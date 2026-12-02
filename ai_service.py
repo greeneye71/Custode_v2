@@ -641,12 +641,39 @@ def _budget(cfg_ia, modello, base):
 
 # --- invio con retry -------------------------------------------------------
 
+_MARCATORI_QUOTA = frozenset({'insufficient_quota', 'credit_balance_exhausted',
+                              'billing_hard_limit_reached'})
+_NOMI_PROVIDER = {'anthropic': 'Anthropic', 'gemini': 'Gemini', 'openai': 'OpenAI'}
+
+
+def _corpo_errore(risposta):
+    """Il campo `error` del corpo JSON di una risposta HTTP: dict, str o None."""
+    try:
+        corpo = risposta.json()
+    except Exception:
+        return None
+    return corpo.get('error') if isinstance(corpo, dict) else None
+
+
+def _quota_esaurita(risposta):
+    """True se il corpo dice che quota o credito sono finiti (non e' un rate
+    limit: riprovare non serve)."""
+    errore = _corpo_errore(risposta)
+    if not isinstance(errore, dict):
+        return False
+    return any(errore.get(k) in _MARCATORI_QUOTA for k in ('type', 'code'))
+
+
 def _ritentabile(errore):
     if isinstance(errore, httpx.TransportError):   # TimeoutException compresa
         return True
     risposta = getattr(errore, 'response', None)
     status = getattr(risposta, 'status_code', None)
-    return status is not None and (status == 429 or status >= 500)
+    if status is None:
+        return False
+    if status == 429:
+        return not _quota_esaurita(risposta)
+    return status >= 500
 
 
 def _descrivi_errore(errore):
@@ -655,7 +682,69 @@ def _descrivi_errore(errore):
     return f'HTTP {status}' if status is not None else type(errore).__name__
 
 
-def _post_con_retry(url, headers, corpo, timeout, etichetta):
+class ErroreProviderIA(httpx.HTTPStatusError):
+    """Errore HTTP di un provider con un messaggio in italiano per l'utente.
+
+    Sottoclasse di HTTPStatusError: chi intercetta quella continua a
+    funzionare. `str()` e' il messaggio, senza URL, intestazioni o chiavi.
+    """
+
+    def __init__(self, messaggio, *, request, response, status, provider):
+        super().__init__(messaggio, request=request, response=response)
+        self.status = status
+        self.provider = provider
+
+
+def _testo_provider(risposta):
+    errore = _corpo_errore(risposta)
+    if isinstance(errore, dict):
+        errore = errore.get('message')
+    return errore if isinstance(errore, str) else ''
+
+
+def _ripulisci(testo, request, headers=None):
+    """Toglie dal testo del provider i valori delle intestazioni della
+    richiesta e tutto cio' che somiglia a una chiave."""
+    valori = set()
+    inviati = list(headers.values()) if headers else []
+    if request is not None:
+        inviati += list(request.headers.values())
+    for v in map(str, inviati):
+        valori.add(v)
+        valori.update(p for p in v.split() if len(p) >= 8)
+    for v in sorted(valori, key=len, reverse=True):
+        if len(v) >= 4:
+            testo = testo.replace(v, '[...]')
+    testo = re.sub(r'sk-[A-Za-z0-9_\-]{8,}', '[...]', testo)
+    testo = re.sub(r'AIza[A-Za-z0-9_\-]{10,}', '[...]', testo)
+    return testo
+
+
+def _messaggio_errore(errore, provider, modello, headers=None):
+    risposta = errore.response
+    status = risposta.status_code
+    nome = _NOMI_PROVIDER.get(provider, 'server IA locale')
+    testo = _testo_provider(risposta)
+    credito = (status == 402
+               or (status == 429 and _quota_esaurita(risposta))
+               or (status == 400 and provider == 'anthropic'
+                   and 'credit balance' in testo.lower()))
+    if status in (401, 403):
+        return f'Chiave API {nome} non valida o senza permessi.'
+    if credito:
+        return f"Credito {nome} esaurito: ricarica l'account del provider."
+    if status == 429:
+        return f'Troppe richieste a {nome}: riprova fra qualche minuto.'
+    if status == 404:
+        return f'Modello «{modello}» non disponibile su {nome}.'
+    if status >= 500:
+        return f'Servizio {nome} non disponibile (HTTP {status}): riprova più tardi.'
+    messaggio = f'Richiesta rifiutata da {nome} (HTTP {status})'
+    testo = _ripulisci(testo, getattr(errore, 'request', None), headers)[:300].strip()
+    return f'{messaggio}: {testo}' if testo else messaggio
+
+
+def _post_con_retry(url, headers, corpo, timeout, etichetta, provider=None, modello=None):
     read_timeout = 0
     for tentativo, ritardo in enumerate((*_RITARDI_RETRY, None), start=1):
         try:
@@ -668,6 +757,12 @@ def _post_con_retry(url, headers, corpo, timeout, etichetta):
                 if read_timeout > _MAX_RETRY_READ_TIMEOUT:
                     raise
             if ritardo is None or not _ritentabile(e):
+                if isinstance(e, httpx.HTTPStatusError):
+                    raise ErroreProviderIA(
+                        _messaggio_errore(e, provider, modello, headers),
+                        request=e.request, response=e.response,
+                        status=e.response.status_code,
+                        provider=_NOMI_PROVIDER.get(provider, 'server IA locale')) from e
                 raise
             logger.warning('Chiamata IA %s: tentativo %d fallito (%s), nuovo tentativo fra %d s',
                            etichetta, tentativo, _descrivi_errore(e), ritardo)
@@ -695,7 +790,8 @@ def _chiama_ia(cfg_ia, sistema, testo_utente, *, modello, max_tokens,
 
     url, headers, corpo = costruisci(cfg_ia, sistema, testo_utente, modello,
                                      max_tokens, pdf_path)
-    dati = _post_con_retry(url, headers, corpo, timeout, f'{provider}/{modello}')
+    dati = _post_con_retry(url, headers, corpo, timeout, f'{provider}/{modello}',
+                           provider, modello)
     risposta = estrai(dati)
 
     if risposta.troncata:

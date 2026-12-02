@@ -338,3 +338,20 @@ def test_default_aggiornati():
 def test_wrapper_storici_rimossi():
     for nome in ('_call_ai', '_call_ai_with_pdf', '_cfg_chiamata'):
         assert not hasattr(ai_service, nome)
+
+
+def test_import_fallito_per_credito_mostra_il_messaggio_italiano(
+        app, scenario, tmp_path, monkeypatch):
+    import httpx
+    risposta = httpx.Response(
+        429, json={'error': {'type': 'insufficient_quota'}},
+        request=httpx.Request('POST', 'https://api.openai.com/v1/x'))
+    monkeypatch.setattr(ai_service.httpx, 'post', lambda *a, **k: risposta)
+    monkeypatch.setattr(ai_service, '_attendi', lambda s: None)
+    cfg = dict(CFG_ANTHROPIC, provider='openai', openai_api_key='sk-openai-finta')
+    percorso = _excel(tmp_path / 'inv.xlsx',
+                      [['Inventario apparecchi'], ['Pulsar 1', 'SN-TEST-1']])
+    riga, _ = _record(app, _esegui_import(app, scenario, percorso, 'xlsx', cfg_ia=cfg))
+    assert riga['stato'] == 'failed'
+    assert 'Credito OpenAI esaurito' in riga['errori_dettaglio']
+    assert 'api.openai.com' not in riga['errori_dettaglio']
