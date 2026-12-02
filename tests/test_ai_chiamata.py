@@ -466,6 +466,16 @@ def test_read_timeout_ripetuto_messaggio_leggibile(monkeypatch, attese):
     assert info.value.timeout is True and info.value.provider == 'OpenAI'
 
 
+def test_errore_di_rete_logga_la_classe_senza_url(monkeypatch, attese, caplog):
+    _usa(monkeypatch, httpx.ConnectError('rifiutata https://segreto.test/v1?key=abc'))
+    with caplog.at_level('WARNING', logger='medinventory.ai'):
+        with pytest.raises(ErroreReteIA):
+            _chiama_ia(CFG_OPENAI, 's', 'u', modello='gpt-4.1', max_tokens=10)
+    finali = [r.getMessage() for r in caplog.records if 'Errore di rete' in r.getMessage()]
+    assert len(finali) == 1 and 'ConnectError' in finali[0] and 'OpenAI' in finali[0]
+    assert 'segreto.test' not in caplog.text and 'key=abc' not in caplog.text
+
+
 def test_connect_timeout_e_un_timeout(monkeypatch, attese):
     _usa(monkeypatch, httpx.ConnectTimeout('scaduto'))
     with pytest.raises(ErroreReteIA) as info:

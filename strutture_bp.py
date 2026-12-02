@@ -909,6 +909,18 @@ def _salva_override_ai(struttura_id, chiave, valore, config):
         set_struttura_config(struttura_id, chiave, valore)
 
 
+def _modello_ereditato_incompatibile(provider, chiave, config_globale):
+    """Messaggio di rifiuto se il modello che la struttura erediterebbe da
+    `chiave` (valore vuoto = si eredita quello di sistema) e' di un'altra
+    famiglia rispetto a `provider`; None se va bene. Usato da "Salva modelli"
+    e da "Test & Salva": le due strade devono rifiutare le stesse cose."""
+    effettivo, origine = ai_chiavi.risolvi_con_origine(chiave, None, config_globale)
+    if ai_chiavi.modello_compatibile(provider, effettivo):
+        return None
+    return ai_chiavi.messaggio_modello_ereditato_incompatibile(
+        provider, effettivo, origine)
+
+
 def _salva_modelli_struttura(struttura_id):
     """Salva provider e modelli della struttura senza il test di connessione
     (F19). Il chiamante ha gia' verificato ruolo e struttura. Un valore vuoto
@@ -931,6 +943,12 @@ def _salva_modelli_struttura(struttura_id):
             flash(ai_chiavi.messaggio_modello_incompatibile(provider_effettivo, modello),
                   'danger')
             return redirect(url_for('strutture.config', struttura_id=struttura_id))
+        if chiave in request.form and not modello:
+            messaggio = _modello_ereditato_incompatibile(
+                provider_effettivo, chiave, config_globale)
+            if messaggio:
+                flash(messaggio, 'danger')
+                return redirect(url_for('strutture.config', struttura_id=struttura_id))
 
     if provider:
         _salva_override_ai(struttura_id, 'ai_provider', provider, config_globale)
@@ -1032,12 +1050,10 @@ def test_ai_config(struttura_id):
                                 provider, modello)}), 400
         if not modello:
             # Vuoto = si eredita: il modello effettivo e' quello di sistema.
-            effettivo, origine = ai_chiavi.risolvi_con_origine(
-                chiave, None, current_app.config.get('APP_CONFIG') or {})
-            if not ai_chiavi.modello_compatibile(provider, effettivo):
-                return jsonify({'ok': False, 'models': [],
-                                'message': ai_chiavi.messaggio_modello_ereditato_incompatibile(
-                                    provider, effettivo, origine)}), 400
+            messaggio = _modello_ereditato_incompatibile(
+                provider, chiave, current_app.config.get('APP_CONFIG') or {})
+            if messaggio:
+                return jsonify({'ok': False, 'models': [], 'message': messaggio}), 400
 
     # Provider e modelli uguali a quelli di sistema non diventano override
     # (_salva_override_ai); l'URL locale e' la credenziale che decide chi

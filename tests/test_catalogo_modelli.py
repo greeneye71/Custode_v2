@@ -429,6 +429,7 @@ def test_config_struttura_salva_il_modello_senza_test(app, client, scenario, mon
         monkeypatch.setattr(strutture_bp, nome,
                             lambda k: pytest.fail('salvare il modello non e\' un test'))
     scenario['config']['default_ai_provider'] = 'gemini'
+    scenario['config']['default_ai_email_model'] = 'gemini-2.5-flash'
     entra(client, 'admin@a.it')
     r = client.post(f"/strutture/{scenario['a']}/config", data={
         'azione': 'modelli', 'ai_provider': 'gemini',
@@ -440,6 +441,36 @@ def test_config_struttura_salva_il_modello_senza_test(app, client, scenario, mon
     assert not cfg.get('ai_email_model')
     # provider uguale a quello ereditato: nessun override che lo congeli
     assert not cfg.get('ai_provider')
+
+
+def test_salva_modelli_rifiuta_modello_ereditato_di_altra_famiglia(app, client, scenario):
+    scenario['config']['default_ai_provider'] = 'anthropic'
+    scenario['config']['default_ai_import_model'] = 'claude-sonnet-5-5'
+    scenario['config']['default_ai_email_model'] = 'claude-haiku-5-5'
+    entra(client, 'admin@a.it')
+    r = client.post(f"/strutture/{scenario['a']}/config", data={
+        'azione': 'modelli', 'ai_provider': 'gemini',
+        'ai_import_model': 'gemini-2.5-pro', 'ai_email_model': ''},
+        follow_redirects=True)
+    assert 'claude-haiku-5-5' in r.get_data(as_text=True)
+    assert 'configurazione di sistema' in r.get_data(as_text=True)
+    assert _righe_ai(app, scenario['a']) == {}
+
+
+def test_salva_modelli_modello_ereditato_della_stessa_famiglia_passa(app, client, scenario):
+    from models import get_struttura_config_all
+    scenario['config']['default_ai_provider'] = 'anthropic'
+    scenario['config']['default_ai_import_model'] = 'gemini-2.5-flash'
+    scenario['config']['default_ai_email_model'] = 'gemini-2.5-flash'
+    entra(client, 'admin@a.it')
+    r = client.post(f"/strutture/{scenario['a']}/config", data={
+        'azione': 'modelli', 'ai_provider': 'gemini',
+        'ai_import_model': 'gemini-2.5-pro', 'ai_email_model': ''})
+    assert r.status_code == 302
+    with app.app_context():
+        cfg = get_struttura_config_all(scenario['a'])
+    assert cfg.get('ai_provider') == 'gemini'
+    assert cfg.get('ai_import_model') == 'gemini-2.5-pro'
 
 
 def test_config_struttura_modello_negato_su_altra_struttura(app, client, scenario):
@@ -606,6 +637,7 @@ def test_override_modello_uguale_diverso_vuoto(app, client, scenario):
     from models import set_struttura_config
     scenario['config']['default_ai_provider'] = 'gemini'
     scenario['config']['default_ai_import_model'] = 'gemini-2.5-flash'
+    scenario['config']['default_ai_email_model'] = 'gemini-2.5-flash'
     with app.app_context():
         set_struttura_config(scenario['a'], 'ai_email_model', 'gemini-2.5-pro')
     entra(client, 'admin@a.it')

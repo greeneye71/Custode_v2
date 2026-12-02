@@ -709,7 +709,7 @@ class ErroreReteIA(httpx.TransportError):
     `timeout` dice se la causa e' una scadenza. `str()` non contiene URL.
     """
 
-    def __init__(self, messaggio, *, provider, timeout):
+    def __init__(self, *, provider, timeout):
         nome = _NOMI_PROVIDER.get(provider)
         soggetto = f'Il provider {nome}' if nome else 'Il server IA locale'
         causa = 'timeout' if timeout else 'connessione non riuscita'
@@ -768,7 +768,11 @@ def _messaggio_errore(errore, provider, modello, headers=None):
 
 
 def _errore_rete(e, provider):
-    return ErroreReteIA(str(e), provider=provider,
+    # La causa vera (classe dell'eccezione) va nel log; `str(e)` puo' contenere
+    # l'URL, quindi non si registra ne' si porta nel messaggio.
+    logger.warning('Errore di rete verso %s: %s',
+                   _NOMI_PROVIDER.get(provider, 'server IA locale'), type(e).__name__)
+    return ErroreReteIA(provider=provider,
                         timeout=isinstance(e, httpx.TimeoutException))
 
 

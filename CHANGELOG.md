@@ -10,7 +10,8 @@ Versioning basato su [Semantic Versioning](https://semver.org/lang/it/).
 
 Correzioni sulla gestione dei modelli IA e sulle risposte di errore dei
 provider, piu' le ottimizzazioni dei file statici. Nessuna modifica allo
-schema (resta 291).
+schema (resta 291). Include le voci di Sicurezza gia' elencate in "Non
+rilasciato".
 
 ### Correzioni
 
@@ -26,6 +27,13 @@ schema (resta 291).
 - Errori di rete leggibili: "Il provider X non risponde (timeout | connessione
   non riuscita)", senza URL (`ErroreReteIA`).
 - Docstring di `_salva_modelli_struttura` e di `_chiama_ia` corrette.
+- "Salva modelli" della struttura applica la stessa regola di "Test & Salva":
+  un modello vuoto che si erediterebbe da un'altra famiglia di provider viene
+  rifiutato, senza scrivere nulla (helper comune `_modello_ereditato_incompatibile`).
+- `ErroreReteIA` registra nel log la classe dell'eccezione (mai URL o
+  intestazioni); tolto il parametro `messaggio`, che non era usato.
+- README e DOCUMENTAZIONE aggiornati sui provider; rimossa la riga della
+  dipendenza `anthropic`, non piu' usata.
 
 ### Test
 
