@@ -259,3 +259,45 @@ def test_rimozione_non_fa_commit(conn, scenario_base, tmp_path):
     allegati_mancanti.rimuovi_riferimenti(conn, str(tmp_path), tutte)
     conn.rollback()
     assert len(allegati_mancanti.trova_mancanti(conn, str(tmp_path))) == len(COLONNE_ALLEGATI)
+
+
+def _foto_con_maiuscole_diverse(conn, base, monkeypatch):
+    """DB: Verbale_X.pdf; disco (finto, case-sensitive): solo verbale_x.pdf."""
+    sid = base['struttura_id']
+    percorso = f'strutture/{sid}/foto/Verbale_X.pdf'
+    conn.execute(
+        """INSERT INTO apparecchi (divisione_id, struttura_id, matricola, marca,
+                                   modello, foto_path)
+           VALUES (?, ?, 'CM', 'M', 'C', ?)""",
+        (base['divisione_id'], sid, percorso))
+    conn.commit()
+    monkeypatch.setattr(allegati_mancanti.os.path, 'exists',
+                        lambda p: p.endswith('verbale_x.pdf'))
+    monkeypatch.setattr(allegati_mancanti.os, 'listdir',
+                        lambda p: ['verbale_x.pdf'])
+    return percorso
+
+
+def test_file_con_maiuscole_diverse_e_segnalato(conn, scenario_base, tmp_path, monkeypatch):
+    percorso = _foto_con_maiuscole_diverse(conn, scenario_base, monkeypatch)
+    m = next(x for x in allegati_mancanti.trova_mancanti(conn, str(tmp_path))
+             if x.percorso == percorso)
+    assert m.maiuscole_diverse is True
+
+
+def test_file_assente_davvero_non_ha_il_segnale(conn, scenario_base, tmp_path):
+    _scenario(conn, scenario_base, tmp_path)
+    assert not any(m.maiuscole_diverse
+                   for m in allegati_mancanti.trova_mancanti(conn, str(tmp_path)))
+
+
+def test_rimozione_ignora_il_riferimento_con_maiuscole_diverse(
+        conn, scenario_base, tmp_path, monkeypatch):
+    percorso = _foto_con_maiuscole_diverse(conn, scenario_base, monkeypatch)
+    monkeypatch.setattr(allegati_mancanti, 'motivo_rifiuto', lambda *a: None)
+    m = next(x for x in allegati_mancanti.trova_mancanti(conn, str(tmp_path))
+             if x.percorso == percorso)
+    esito = allegati_mancanti.rimuovi_riferimenti(conn, str(tmp_path), [m.chiave])
+    assert esito.rimossi == [] and esito.ignorate == 1
+    assert conn.execute("SELECT foto_path FROM apparecchi WHERE matricola='CM'"
+                        ).fetchone()[0] == percorso

@@ -36,7 +36,7 @@
                             {% set tipo_labels = {'inventario': 'Inventario', 'verbale_email': 'Email', 'verbale_manutenzione': 'Verbale', 'verifica_elettrica': 'Verifica'} %}
                             <span class="badge bg-secondary">{{ tipo_labels.get(imp.tipo_import, imp.tipo_import) }}</span>
                         </td>
-                        <td><small>{{ imp.filename }}</small>{% if imp.filepath == '' %}
+                        <td><small>{{ imp.filename }}</small>{% if imp.filepath == '' and imp.tipo_import != 'verbale_email' %}
                             <span class="badge bg-light text-muted">file non più disponibile</span>{% endif %}</td>
                         <td>{{ imp.divisione_nome or '-' }}</td>
                         <td>{{ imp.totale_righe or 0 }}</td>

@@ -96,6 +96,9 @@ class RiferimentoMancante:
     struttura_nome: str | None
     scheda: str
     percorso: str
+    # Il file c'e', ma con maiuscole diverse da quelle scritte nel database
+    # (filesystem case-sensitive): non e' perso, e il riferimento NON va tolto.
+    maiuscole_diverse: bool = False
 
     @property
     def chiave(self) -> str:
@@ -106,6 +109,19 @@ class RiferimentoMancante:
         return EFFETTI[self.tabella]
 
 
+def _esiste_con_maiuscole_diverse(percorso_completo: str) -> bool:
+    cartella, nome = os.path.split(percorso_completo)
+    try:
+        return any(n.lower() == nome.lower() for n in os.listdir(cartella))
+    except OSError:
+        return False
+
+
+def rimovibili(mancanti: Iterable[RiferimentoMancante]) -> list[RiferimentoMancante]:
+    """I soli mancanti davvero assenti: quelli con maiuscole diverse non si toccano."""
+    return [m for m in mancanti if not m.maiuscole_diverse]
+
+
 def trova_mancanti(conn: sqlite3.Connection, uploads_path: str) -> list[RiferimentoMancante]:
     """Riferimenti il cui file non esiste sotto uploads_path.
 
@@ -113,16 +129,20 @@ def trova_mancanti(conn: sqlite3.Connection, uploads_path: str) -> list[Riferime
     originali: su Linux il filesystem le distingue, e un controllo in
     minuscolo (come quello degli orfani in pulisci_uploads, che puo' tenersi
     la sua normalizzazione) darebbe per mancanti tutti i file con capitali.
+    Se il file esiste nella stessa cartella solo con maiuscole diverse, la voce
+    e' marcata `maiuscole_diverse` e non e' rimovibile: toglierne il riferimento
+    farebbe diventare orfano un file vivo, che pulisci_uploads cancellerebbe.
     """
     trovati = []
     for tabella, colonna, _dove in COLONNE_ALLEGATI:
         for riga in conn.execute(_SCHEDE[tabella]).fetchall():
             riga_id, struttura_id, nome, scheda, valore = tuple(riga)
-            if os.path.exists(os.path.join(uploads_path, valore.replace('/', os.sep))):
+            completo = os.path.join(uploads_path, valore.replace('/', os.sep))
+            if os.path.exists(completo):
                 continue
             trovati.append(RiferimentoMancante(
                 tabella, colonna, riga_id, struttura_id, nome,
-                scheda or '', valore))
+                scheda or '', valore, _esiste_con_maiuscole_diverse(completo)))
     trovati.sort(key=lambda m: (m.struttura_nome or '', m.tabella, m.riga_id))
     return trovati
 
@@ -178,7 +198,7 @@ def rimuovi_riferimenti(conn: sqlite3.Connection, uploads_path: str,
     il RiferimentoMancante ricalcolato, mai dalla stringa inviata; ogni
     scrittura richiede anche che il valore sia ancora quello mostrato.
     """
-    mancanti = trova_mancanti(conn, uploads_path)
+    mancanti = rimovibili(trova_mancanti(conn, uploads_path))
     motivo = motivo_rifiuto(uploads_path, len(mancanti), conta_riferimenti(conn))
     if motivo:
         raise RimozioneRifiutata(motivo)

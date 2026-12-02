@@ -82,6 +82,13 @@ def esegui_diagnosi(db_path, config, *, uploads_path, backups_path,
 
 
 def leggi_stato(percorso):
+    # Stesso blocco di chi scrive: su Windows os.replace fallisce se un lettore
+    # ha il file aperto.
+    with _BLOCCO:
+        return _leggi(percorso)
+
+
+def _leggi(percorso):
     try:
         with open(percorso, 'r', encoding='utf-8') as f:
             dati = json.load(f)
@@ -102,7 +109,7 @@ def _scrivi(percorso, dati):
 
 def salva_esito(percorso, esito):
     with _BLOCCO:
-        dati = leggi_stato(percorso)
+        dati = _leggi(percorso)
         dati['ultima'] = esito
         if esito.get('origine') == 'notturna':
             dati['notturna_del'] = str(esito['eseguita_il'])[:10]
@@ -111,7 +118,7 @@ def salva_esito(percorso, esito):
 
 def segna_notifica(percorso, impronta):
     with _BLOCCO:
-        dati = leggi_stato(percorso)
+        dati = _leggi(percorso)
         dati['notifica'] = {'impronta': impronta,
                             'inviata_il': _ora(None)}
         _scrivi(percorso, dati)
@@ -154,7 +161,21 @@ def componi_mail(esito):
     return oggetto, '\n'.join(righe)
 
 
+def conteggi_diagnosi(esito):
+    """'1 errore, 2 avvisi': singolare per 1."""
+    e, a = esito['errori'], esito['avvisi']
+    return (f"{e} {'errore' if e == 1 else 'errori'}, "
+            f"{a} {'avviso' if a == 1 else 'avvisi'}")
+
+
 def destinatari(conn, single_struttura):
+    """Superadmin attivi; in installazione a struttura singola, in mancanza, gli admin.
+
+    Stesso criterio di auth._installazione_singola_struttura: il flag, oppure
+    una sola struttura (di qualunque stato).
+    """
+    if not single_struttura:
+        single_struttura = conn.execute("SELECT COUNT(*) FROM strutture").fetchone()[0] <= 1
     sql = ("SELECT email FROM utenti WHERE ruolo = ? AND attivo = 1 "
            "AND eliminato_il IS NULL ORDER BY email")
     elenco = [r[0] for r in conn.execute(sql, ('superadmin',))]

@@ -199,3 +199,41 @@ def test_storico_segnala_file_non_disponibile(client, conn, scenario):
     conn.commit()
     entra(client, 'admin@alfa.it')
     assert 'file non più disponibile'.encode() in client.get('/import/storico').data
+
+
+def test_maiuscole_diverse_elencato_senza_chiave(client, scenario, monkeypatch):
+    import allegati_mancanti
+    a, did = scenario['a'], scenario['did']
+    c = sqlite3.connect(scenario['app'].config['DATABASE_PATH'])
+    c.execute(
+        "INSERT INTO apparecchi (divisione_id, struttura_id, matricola, marca, modello, foto_path) "
+        "VALUES (?, ?, 'CM', 'M', 'C', ?)", (did, a, f'strutture/{a}/foto/Maiusc_Z.jpg'))
+    c.commit()
+    c.close()
+    reale = os.path.exists
+    monkeypatch.setattr(allegati_mancanti.os.path, 'exists',
+                        lambda p: False if p.endswith('Maiusc_Z.jpg') else reale(p))
+    monkeypatch.setattr(allegati_mancanti.os, 'listdir',
+                        lambda p: ['maiusc_z.jpg'])
+    entra(client, 'super@x.it')
+    pagina = client.get('/admin/stato-sistema').data.decode('utf-8')
+    assert 'Maiusc_Z.jpg' in pagina
+    assert 'maiuscole diverse' in pagina
+    assert '|Maiusc_Z.jpg"' not in pagina
+
+
+def test_storico_email_senza_allegato_non_segnala_file_perso(client, conn, scenario):
+    conn.execute(
+        "INSERT INTO import_history (tipo_import, filename, filepath, struttura_id) "
+        "VALUES ('verbale_email', 'mail.pdf', '', ?)", (scenario['a'],))
+    conn.commit()
+    entra(client, 'admin@alfa.it')
+    assert 'file non più disponibile'.encode() not in client.get('/import/storico').data
+
+
+def test_riepilogo_singolare_per_un_riferimento(client, scenario):
+    entra(client, 'super@x.it')
+    r = client.post('/admin/stato-sistema/riferimenti/riepilogo',
+                    data={'chiave': [_chiave_di(scenario, 'manca1.jpg')]})
+    assert 'questo riferimento'.encode() in r.data
+    assert b'1 riferimenti' not in r.data

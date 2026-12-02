@@ -577,8 +577,7 @@ class BackgroundScheduler:
             backups_path=self.app.config['BACKUPS_PATH'],
             origine='notturna', adesso=adesso)
         stato_sistema.salva_esito(percorso, esito)
-        logger.info(f"Diagnosi notturna: {esito['errori']} errori, "
-                    f"{esito['avvisi']} avvisi.")
+        logger.info(f"Diagnosi notturna: {stato_sistema.conteggi_diagnosi(esito)}.")
 
         impronta = stato_sistema.impronta_errori(esito)
         stato_corrente = stato_sistema.leggi_stato(percorso)

@@ -30,6 +30,7 @@ Integrita' degli allegati e stato del sistema. Nessuna modifica allo schema
 - `/uploads` su un file assente risponde con un messaggio leggibile invece del
   404 generico; lo storico import segnala i file non piu' disponibili.
 - Singolare/plurale nei messaggi di diagnosi e di rimozione ("1 errore").
+- Un riferimento il cui file esiste con maiuscole diverse da quelle del database non e' piu' rimovibile (la pagina lo elenca a parte: "correggi il percorso"): toglierlo avrebbe reso il file un orfano cancellabile. Le mail della diagnosi ricadono sugli admin anche con una sola struttura (flag spento), come per le operazioni globali; lo storico import non segna piu' "file non piu' disponibile" sulle email senza allegato. La pagina e' raggiungibile dal menu Amministrazione > Stato del sistema.
 
 ---
 

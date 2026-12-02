@@ -1634,8 +1634,8 @@ EFFETTI_TESTO = {
 
 
 def _motivo_rifiuto_attuale(mancanti):
-    from allegati_mancanti import conta_riferimenti, motivo_rifiuto
-    return motivo_rifiuto(current_app.config['UPLOADS_PATH'], len(mancanti),
+    from allegati_mancanti import conta_riferimenti, motivo_rifiuto, rimovibili
+    return motivo_rifiuto(current_app.config['UPLOADS_PATH'], len(rimovibili(mancanti)),
                           conta_riferimenti(get_db()))
 
 
@@ -1644,7 +1644,7 @@ def _motivo_rifiuto_attuale(mancanti):
 def stato_sistema():
     """Ultima diagnosi e riferimenti ad allegati mancanti (sola lettura)."""
     import stato_sistema as ss
-    from allegati_mancanti import trova_mancanti
+    from allegati_mancanti import trova_mancanti, rimovibili
     ultima = ss.leggi_stato(
         ss.percorso_stato(current_app.config['DATABASE_PATH'])).get('ultima')
     if ultima:
@@ -1652,10 +1652,13 @@ def stato_sistema():
         ultima = dict(ultima, esiti=sorted(
             ultima.get('esiti', []), key=lambda e: ordine.get(e.get('gravita'), 2)))
     # Calcolo dal vivo: l'elenco mostrato e' quello di adesso.
-    mancanti = trova_mancanti(get_db(), current_app.config['UPLOADS_PATH'])
-    motivo = _motivo_rifiuto_attuale(mancanti) if mancanti else None
+    tutti = trova_mancanti(get_db(), current_app.config['UPLOADS_PATH'])
+    mancanti = rimovibili(tutti)
+    maiuscole = [m for m in tutti if m.maiuscole_diverse]
+    motivo = _motivo_rifiuto_attuale(tutti) if mancanti else None
     return render_template('admin/stato_sistema.html', ultima=ultima,
-                           mancanti=mancanti, motivo=motivo, effetti=EFFETTI_TESTO)
+                           mancanti=mancanti, maiuscole=maiuscole, motivo=motivo,
+                           effetti=EFFETTI_TESTO)
 
 
 @admin_bp.route('/stato-sistema/esegui', methods=['POST'])
@@ -1669,7 +1672,7 @@ def stato_sistema_esegui():
         uploads_path=current_app.config['UPLOADS_PATH'],
         backups_path=current_app.config['BACKUPS_PATH'], origine='manuale')
     ss.salva_esito(ss.percorso_stato(db_path), esito)
-    riepilogo = _conteggi_diagnosi(esito)
+    riepilogo = ss.conteggi_diagnosi(esito)
     log_attivita(g.user['id'], 'diagnosi', 'sistema', None,
                  f"Diagnosi manuale: {riepilogo}",
                  request.remote_addr, struttura_id=None)
@@ -1678,18 +1681,11 @@ def stato_sistema_esegui():
     return redirect(url_for('admin.stato_sistema'))
 
 
-def _conteggi_diagnosi(esito):
-    """'1 errore, 2 avvisi': singolare per 1."""
-    e, a = esito['errori'], esito['avvisi']
-    return (f"{e} {'errore' if e == 1 else 'errori'}, "
-            f"{a} {'avviso' if a == 1 else 'avvisi'}")
-
-
 @admin_bp.route('/stato-sistema/riferimenti/riepilogo', methods=['POST'])
 @operazione_globale_required
 def riferimenti_riepilogo():
     """Mostra esattamente che cosa verrebbe rimosso. Non scrive nulla."""
-    from allegati_mancanti import trova_mancanti
+    from allegati_mancanti import trova_mancanti, rimovibili
     chiavi = [c for c in request.form.getlist('chiave') if c]
     if not chiavi:
         flash('Nessun riferimento selezionato.', 'warning')
@@ -1700,7 +1696,7 @@ def riferimenti_riepilogo():
         flash(motivo, 'danger')
         return redirect(url_for('admin.stato_sistema'))
     inviate = set(chiavi)
-    elenco = [m for m in mancanti if m.chiave in inviate]
+    elenco = [m for m in rimovibili(mancanti) if m.chiave in inviate]
     scartate = len(inviate) - len(elenco)
     if not elenco:
         flash('Nessuno dei riferimenti selezionati risulta ancora mancante.', 'warning')

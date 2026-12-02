@@ -1,4 +1,4 @@
-"""Esito della diagnosi su file e regole di notifica (stato_sistema.py)."""
+﻿"""Esito della diagnosi su file e regole di notifica (stato_sistema.py)."""
 import os
 from datetime import datetime
 
@@ -104,6 +104,7 @@ def test_destinatari_superadmin_attivi(conn, scenario_base):
 
 def test_destinatari_single_ricadono_sugli_admin(conn, scenario_base):
     _utente(conn, 'admin@alfa.it', 'admin', scenario_base['struttura_id'])
+    conn.execute("INSERT INTO strutture (nome, codice) VALUES ('Beta', 'beta')")
     assert stato_sistema.destinatari(conn, True) == ['admin@alfa.it']
     assert stato_sistema.destinatari(conn, False) == []
 
@@ -132,3 +133,26 @@ def test_esegui_diagnosi_riporta_struttura_senza_admin(app, conn, scenario_base)
                for e in esito['esiti'])
     assert esito['errori'] >= 1
     assert set(esito['esiti'][0]) == {'gravita', 'titolo', 'dettaglio', 'rimedio'}
+
+
+def test_destinatari_una_sola_struttura_ricade_sugli_admin(conn, scenario_base):
+    """Come auth._installazione_singola_struttura: flag spento ma una sola struttura."""
+    _utente(conn, 'admin@alfa.it', 'admin', scenario_base['struttura_id'])
+    assert stato_sistema.destinatari(conn, False) == ['admin@alfa.it']
+
+
+def test_leggi_stato_attende_il_blocco(tmp_path):
+    import threading
+    percorso = str(tmp_path / 'stato_sistema.json')
+    fatto = threading.Event()
+    with stato_sistema._BLOCCO:
+        t = threading.Thread(target=lambda: (stato_sistema.leggi_stato(percorso), fatto.set()))
+        t.start()
+        assert not fatto.wait(0.3)
+    t.join(2)
+    assert fatto.is_set()
+
+
+def test_conteggi_diagnosi_singolare():
+    assert stato_sistema.conteggi_diagnosi({'errori': 1, 'avvisi': 2}) == '1 errore, 2 avvisi'
+    assert stato_sistema.conteggi_diagnosi({'errori': 0, 'avvisi': 1}) == '0 errori, 1 avviso'

@@ -51,8 +51,19 @@
 <div class="card mb-4">
     <div class="card-header">Riferimenti ad allegati mancanti</div>
     <div class="card-body">
+        {% if maiuscole %}
+        <div class="alert alert-warning">
+            <strong>Il file esiste con maiuscole diverse: correggi il percorso.</strong>
+            Questi riferimenti non si possono rimuovere (il file c'è, il nome è scritto diversamente nel database).
+            <ul class="mb-0 small">
+                {% for m in maiuscole %}
+                <li>{{ m.struttura_nome or '-' }} &middot; {{ m.tabella }}.{{ m.colonna }} &middot; {{ m.scheda }}: <code>{{ m.percorso }}</code></li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
         {% if not mancanti %}
-        <p class="text-muted mb-0">Nessun riferimento a file mancanti.</p>
+        {% if not maiuscole %}<p class="text-muted mb-0">Nessun riferimento a file mancanti.</p>{% endif %}
         {% else %}
         <p class="small text-muted">
             La rimozione non è mai automatica: il pulsante porta a un riepilogo di ciò che verrà tolto,
