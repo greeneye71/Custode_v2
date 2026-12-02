@@ -987,10 +987,11 @@ def aggiorna_modelli():
                        or ai_chiavi.valore_globale(config, 'ai_local_base_url', ''))
 
     esito, stato_http = elenco_modelli_provider(provider, credenziale, config)
+    da_api = esito.pop('_da_api', False)
     if not esito['ok']:
         return jsonify(esito), stato_http
 
-    if esito.pop('_da_api') and provider in PROVIDER_CLOUD:
+    if da_api and provider in PROVIDER_CLOUD:
         config[chiave_catalogo(provider)] = {
             'modelli': [m['id'] for m in esito['modelli']],
             'aggiornato_il': esito['aggiornato_il'],

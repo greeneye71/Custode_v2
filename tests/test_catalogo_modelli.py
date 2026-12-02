@@ -625,15 +625,20 @@ def test_test_ai_non_congela_il_provider_globale(app, client, scenario, monkeypa
                         lambda k: (['gemini-2.5-flash'], True))
     scenario['config']['default_ai_provider'] = 'gemini'
     scenario['config']['default_ai_import_model'] = 'gemini-2.5-flash'
+    scenario['config']['default_ai_email_model'] = 'gemini-2.5-flash'
     scenario['config']['default_gemini_api_key'] = 'g-sys'
     entra(client, 'admin@a.it')
-    client.post(f"/strutture/{scenario['a']}/config/test-ai", json={
+    r = client.post(f"/strutture/{scenario['a']}/config/test-ai", json={
         'provider': 'gemini', 'ai_import_model': 'gemini-2.5-flash', 'ai_email_model': ''})
+    assert r.status_code == 200
     assert _righe_ai(app, scenario['a']) == {}
-    client.post(f"/strutture/{scenario['a']}/config/test-ai", json={
-        'provider': 'openai', 'ai_import_model': 'gpt-4.1'})
+    r = client.post(f"/strutture/{scenario['a']}/config/test-ai", json={
+        'provider': 'openai', 'ai_import_model': 'gpt-4.1',
+        'ai_email_model': 'gpt-4.1-mini'})
+    assert r.status_code == 200
     assert _righe_ai(app, scenario['a']) == {'ai_provider': 'openai',
-                                             'ai_import_model': 'gpt-4.1'}
+                                             'ai_import_model': 'gpt-4.1',
+                                             'ai_email_model': 'gpt-4.1-mini'}
 
 
 # F4: l'override di modello si puo' togliere dal menu -----------------------
@@ -750,3 +755,88 @@ def test_override_uguale_al_solo_default_di_programma_resta(app, client, scenari
         'ai_import_model': 'claude-sonnet-5-5'})
     assert _righe_ai(app, scenario['a']) == {'ai_provider': 'anthropic',
                                              'ai_import_model': 'claude-sonnet-5-5'}
+
+
+# Revisione 2.9.2 -------------------------------------------------------------
+
+@pytest.mark.parametrize('provider, fetcher', [
+    ('gemini', lambda k: (_ for _ in ()).throw(RuntimeError('rete giu'))),
+    ('openai', None),            # chiave assente: ramo "non configurata"
+    ('sconosciuto', None),       # provider non valido: 400
+])
+def test_aggiorna_modelli_errore_senza_da_api(client, scenario, monkeypatch, provider, fetcher):
+    if fetcher:
+        monkeypatch.setattr(strutture_bp, '_fetch_gemini_models', fetcher)
+        scenario['config']['default_gemini_api_key'] = 'g-sys'
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione/aggiorna-modelli', data={'provider': provider})
+    assert r.json['ok'] is False
+    assert '_da_api' not in r.json
+
+
+def test_aggiorna_modelli_ok_senza_da_api(client, scenario, monkeypatch):
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models',
+                        lambda k: (['gemini-2.5-flash'], True))
+    scenario['config']['default_gemini_api_key'] = 'g-sys'
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione/aggiorna-modelli', data={'provider': 'gemini'})
+    assert r.json['ok'] is True and '_da_api' not in r.json
+
+
+def test_i_fetcher_sono_sostituibili_sul_modulo(client, scenario, monkeypatch):
+    """La mappa e' esplicita ma risolve il fetcher a ogni chiamata."""
+    monkeypatch.setattr(strutture_bp, '_fetch_openai_models',
+                        lambda k: (['gpt-4.1'], True))
+    scenario['config']['default_openai_api_key'] = 'o-sys'
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione/aggiorna-modelli', data={'provider': 'openai'})
+    assert [m['id'] for m in r.json['modelli']] == ['gpt-4.1']
+
+
+def test_test_ai_rifiuta_modello_ereditato_di_altra_famiglia(app, client, scenario, monkeypatch):
+    monkeypatch.setattr(strutture_bp, '_fetch_openai_models',
+                        lambda k: pytest.fail('il test non deve partire'))
+    scenario['config']['default_ai_provider'] = 'anthropic'
+    scenario['config']['default_ai_import_model'] = 'claude-sonnet-5-5'
+    entra(client, 'admin@a.it')
+    r = client.post(f"/strutture/{scenario['a']}/config/test-ai", json={
+        'provider': 'openai', 'openai_api_key': 'o-struttura',
+        'ai_import_model': 'gpt-4.1', 'ai_email_model': ''})
+    assert r.status_code == 400 and r.json['ok'] is False
+    assert 'claude-' in r.json['message'] and 'sistema' in r.json['message']
+    assert b'o-struttura' not in r.data
+    assert _righe_ai(app, scenario['a']) == {}
+
+
+def test_test_ai_modello_ereditato_dal_solo_default_di_programma(app, client, scenario):
+    """Nessun default_ai_email_model: l'effettivo e' il predefinito del programma."""
+    scenario['config'].pop('default_ai_email_model', None)
+    scenario['config'].pop('ai_email_model', None)
+    entra(client, 'admin@a.it')
+    r = client.post(f"/strutture/{scenario['a']}/config/test-ai", json={
+        'provider': 'openai', 'ai_import_model': 'gpt-4.1', 'ai_email_model': ''})
+    assert r.status_code == 400
+    assert 'predefinito del programma' in r.json['message']
+    assert _righe_ai(app, scenario['a']) == {}
+
+
+def test_test_ai_modello_ereditato_della_stessa_famiglia_passa(app, client, scenario, monkeypatch):
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models',
+                        lambda k: (['gemini-2.5-flash'], True))
+    scenario['config']['default_ai_provider'] = 'anthropic'
+    scenario['config']['default_ai_import_model'] = 'gemini-2.5-flash'
+    scenario['config']['default_ai_email_model'] = 'gemini-2.5-flash'
+    entra(client, 'admin@a.it')
+    r = client.post(f"/strutture/{scenario['a']}/config/test-ai", json={
+        'provider': 'gemini', 'gemini_api_key': 'g-struttura',
+        'ai_import_model': '', 'ai_email_model': ''})
+    assert r.status_code == 200 and r.json['ok'] is True
+
+
+def test_messaggio_modello_ereditato_incompatibile():
+    import ai_chiavi
+    testo = ai_chiavi.messaggio_modello_ereditato_incompatibile('openai', 'claude-haiku-5-5')
+    assert 'claude-haiku-5-5' in testo and 'openai' in testo
+    assert 'configurazione di sistema' in testo and 'Nulla è stato salvato' in testo
+    assert 'predefinito del programma' in ai_chiavi.messaggio_modello_ereditato_incompatibile(
+        'openai', 'claude-haiku-5-5', 'default')

@@ -130,6 +130,17 @@ def messaggio_modello_incompatibile(provider, modello):
             f'scegline uno dall\'elenco del provider. Nulla è stato salvato.')
 
 
+def messaggio_modello_ereditato_incompatibile(provider, modello, origine='globale'):
+    """Rifiuto di un salvataggio che lascia vuoto un modello: quello ereditato
+    non e' della famiglia del provider scelto. `origine` e' quella di
+    `risolvi_con_origine`: 'default' = predefinito del programma."""
+    da = ('predefinito del programma' if origine == 'default'
+          else 'configurazione di sistema')
+    return (f'Il modello {modello}, ereditato dalla {da}, non è un modello '
+            f'{provider}: scegline uno dall\'elenco del provider. '
+            f'Nulla è stato salvato.')
+
+
 # Origini che indicano la configurazione di sistema, cioe' il principale.
 ORIGINI_PRINCIPALE = frozenset({'globale', 'legacy', 'default'})
 

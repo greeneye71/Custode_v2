@@ -715,10 +715,12 @@ def _fetch_openai_models(api_key):
     return _elenco_api(scarica, OPENAI_MODELS)
 
 
+# Le lambda richiamano il fetcher per nome globale: restano sostituibili con
+# monkeypatch.setattr(strutture_bp, ...).
 _FETCHER_CLOUD = {
-    'anthropic': ('_fetch_anthropic_models', 'Chiave API Anthropic non configurata.'),
-    'gemini':    ('_fetch_gemini_models', 'Chiave API Google Gemini non configurata.'),
-    'openai':    ('_fetch_openai_models', 'Chiave API OpenAI non configurata.'),
+    'anthropic': (lambda c: _fetch_anthropic_models(c), 'Chiave API Anthropic non configurata.'),
+    'gemini':    (lambda c: _fetch_gemini_models(c), 'Chiave API Google Gemini non configurata.'),
+    'openai':    (lambda c: _fetch_openai_models(c), 'Chiave API OpenAI non configurata.'),
 }
 
 
@@ -734,12 +736,10 @@ def elenco_modelli_provider(provider, credenziale, config):
         return dict(vuoto, message=f'Provider non valido: {provider}'), 400
     try:
         if provider in _FETCHER_CLOUD:
-            nome_fetcher, manca = _FETCHER_CLOUD[provider]
+            fetcher, manca = _FETCHER_CLOUD[provider]
             if not credenziale:
                 return dict(vuoto, message=manca), 200
-            # Risolto per nome a ogni chiamata: i test sostituiscono il fetcher
-            # sul modulo.
-            ids, da_api = globals()[nome_fetcher](credenziale)
+            ids, da_api = fetcher(credenziale)
         else:
             if not credenziale:
                 return dict(vuoto, message='URL server AI non configurato.'), 200
@@ -912,7 +912,9 @@ def _salva_override_ai(struttura_id, chiave, valore, config):
 def _salva_modelli_struttura(struttura_id):
     """Salva provider e modelli della struttura senza il test di connessione
     (F19). Il chiamante ha gia' verificato ruolo e struttura. Un valore vuoto
-    o uguale al default di sistema toglie l'override (_salva_override_ai).
+    o uguale a quello di sistema toglie l'override, ma solo quando il sistema
+    lo imposta davvero (`default_*` o chiave legacy): un valore uguale al solo
+    default di programma resta come override (regola R5 di _salva_override_ai).
     Un modello di un'altra famiglia rispetto al provider fa rifiutare tutto."""
     cfg = get_struttura_config_all(struttura_id)
     config_globale = current_app.config.get('APP_CONFIG') or {}
@@ -1028,6 +1030,14 @@ def test_ai_config(struttura_id):
             return jsonify({'ok': False, 'models': [],
                             'message': ai_chiavi.messaggio_modello_incompatibile(
                                 provider, modello)}), 400
+        if not modello:
+            # Vuoto = si eredita: il modello effettivo e' quello di sistema.
+            effettivo, origine = ai_chiavi.risolvi_con_origine(
+                chiave, None, current_app.config.get('APP_CONFIG') or {})
+            if not ai_chiavi.modello_compatibile(provider, effettivo):
+                return jsonify({'ok': False, 'models': [],
+                                'message': ai_chiavi.messaggio_modello_ereditato_incompatibile(
+                                    provider, effettivo, origine)}), 400
 
     # Provider e modelli uguali a quelli di sistema non diventano override
     # (_salva_override_ai); l'URL locale e' la credenziale che decide chi
