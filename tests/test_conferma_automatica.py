@@ -168,3 +168,25 @@ def test_conferma_inserisce_tutte_le_righe_e_chiude(app, amb):
         dopo = query_one("SELECT * FROM import_history WHERE id = ?", (rec['id'],))
     assert esito.importate == 2
     assert dopo['conferma_automatica'] == 1 and dopo['completed_at']
+
+
+def test_struttura_del_record_diversa_dal_riconoscimento_blocca(app, amb):
+    rec = _anteprima(app, amb, 'inventario', [(VALIDO_INV, None, 0)])
+    a = _calcola(app, rec, _r(amb, 'inventario', struttura_id=amb['sid'] + 99))
+    assert 'riconoscimento_incoerente' in _codici(a)
+
+
+def test_divisione_del_record_diversa_dal_riconoscimento_blocca(app, amb):
+    rec = _anteprima(app, amb, 'inventario', [(VALIDO_INV, None, 0)])
+    a = _calcola(app, rec, _r(amb, 'inventario', divisione_id=amb['d2']))
+    assert 'riconoscimento_incoerente' in _codici(a)
+
+
+def test_divisione_del_record_nulla_blocca(app, amb):
+    rec = dict(_anteprima(app, amb, 'inventario', [(VALIDO_INV, None, 0)]), divisione_id=None)
+    assert 'sicurezza_divisione' in _codici(_calcola(app, rec, _r(amb, 'inventario')))
+
+
+def test_import_fallito_blocca(app, amb):
+    rec = dict(_anteprima(app, amb, 'inventario', [(VALIDO_INV, None, 0)]), stato='failed')
+    assert 'analisi_fallita' in _codici(_calcola(app, rec, _r(amb, 'inventario')))

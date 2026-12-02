@@ -57,12 +57,22 @@ def anomalie_bloccanti(import_rec, riconoscimento, *, pdf_non_verificato=False):
     matricola non abbinata (anomalia a se').
     """
     anomalie = []
+    if import_rec.get('stato') == 'failed':
+        anomalie.append(Anomalia('analisi_fallita',
+                                 "L'analisi dell'import e' fallita o e' incompleta."))
     if not riconoscimento.struttura_alta():
         anomalie.append(Anomalia('sicurezza_struttura',
                                  "Struttura non riconosciuta con sicurezza alta."))
-    if riconoscimento.divisione_id is None or riconoscimento.sicurezza_divisione != 'alta':
+    struttura_import = import_rec.get('struttura_id')
+    divisione_import = import_rec.get('divisione_id')
+    if divisione_import is None or riconoscimento.sicurezza_divisione != 'alta':
         anomalie.append(Anomalia('sicurezza_divisione',
                                  "Divisione non riconosciuta con sicurezza alta."))
+    if (struttura_import != riconoscimento.struttura_id
+            or (divisione_import is not None
+                and divisione_import != riconoscimento.divisione_id)):
+        anomalie.append(Anomalia('riconoscimento_incoerente',
+                                 "Struttura o divisione dell'import diverse da quelle riconosciute."))
 
     righe = _righe_pending(import_rec['id'])
     if not righe:
@@ -70,8 +80,6 @@ def anomalie_bloccanti(import_rec, riconoscimento, *, pdf_non_verificato=False):
         return anomalie
 
     tipo = import_rec['tipo_import']
-    divisione_import = import_rec.get('divisione_id') or riconoscimento.divisione_id
-    struttura_import = import_rec.get('struttura_id')
     errori_analisi = 0
     non_valide = []
     non_abbinate = []
