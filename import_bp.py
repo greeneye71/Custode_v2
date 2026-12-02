@@ -366,11 +366,14 @@ def _fallisci_import(import_id, messaggio):
 def _run_import_async(app, import_id, filepath, ext, orig_name, safe_name,
                       divisione_id, cfg_ia, timestamp,
                       user_id, remote_addr, uploads_path, struttura_id=None,
-                      uso=None):
+                      uso=None, origine='import', tipo_noto=None):
     """Thread target: classify + analyze document, populate import_preview.
 
     `cfg_ia` e' la configurazione AI gia' risolta da analizza(): qui non si
-    rilegge. `uso` somma i token di classificazione e analisi.
+    rilegge. `uso` somma i token di classificazione e analisi; chi ha gia'
+    fatto una chiamata (il riconoscimento della posta) passa il proprio, cosi'
+    il registro ha una sola riga per documento. `origine` ('import' | 'email')
+    va nel registro d'uso; `tipo_noto` salta la classificazione.
     """
     with app.app_context():
         try:
@@ -390,13 +393,14 @@ def _run_import_async(app, import_id, filepath, ext, orig_name, safe_name,
             # una chiamata sia arrivata al provider: anche un'analisi che
             # finisce 'failed' dopo aver chiamato il modello e' stata pagata.
             try:
-                _classifica_e_analizza(
+                analizza_import(
                     import_id, filepath, ext, orig_name, safe_name, divisione_id,
                     cfg_ia, timestamp, user_id, remote_addr, uploads_path,
-                    struttura_id, uso)
+                    struttura_id, uso, tipo_noto=tipo_noto)
             finally:
                 _registra_uso_import(cfg_ia, uso, import_id, filepath, ext,
-                                     struttura_id, divisione_id, user_id)
+                                     struttura_id, divisione_id, user_id,
+                                     origine=origine)
 
         except Exception as e:
             # Qui arrivano anche RispostaTroncata ("Risposta del modello ...
@@ -410,10 +414,14 @@ def _run_import_async(app, import_id, filepath, ext, orig_name, safe_name,
                 pass
 
 
-def _classifica_e_analizza(import_id, filepath, ext, orig_name, safe_name, divisione_id,
-                           cfg_ia, timestamp, user_id, remote_addr, uploads_path,
-                           struttura_id, uso):
-    """Estrazione del testo, classificazione e analisi del documento."""
+def analizza_import(import_id, filepath, ext, orig_name, safe_name, divisione_id,
+                    cfg_ia, timestamp, user_id, remote_addr, uploads_path,
+                    struttura_id, uso, tipo_noto=None):
+    """Estrazione del testo, classificazione e analisi del documento.
+
+    `tipo_noto` (uno di TIPI_IMPORT) salta la sola chiamata di classificazione:
+    il controllo sui PDF scansionati resta.
+    """
     from ai_service import extract_text_from_file, capacita_pdf, SOLO_TESTO
     errore_pdf = None
     try:
@@ -433,7 +441,7 @@ def _classifica_e_analizza(import_id, filepath, ext, orig_name, safe_name, divis
     if errore_pdf is None:
         _analizza_estratto(import_id, filepath, ext, text, orig_name, safe_name,
                            divisione_id, cfg_ia, timestamp, user_id, remote_addr,
-                           uploads_path, struttura_id, uso)
+                           uploads_path, struttura_id, uso, tipo_noto=tipo_noto)
         return
     # Via nativa su un PDF illeggibile: se fallisce anche questa, il motivo
     # dice tutte e due le cose.
@@ -441,20 +449,27 @@ def _classifica_e_analizza(import_id, filepath, ext, orig_name, safe_name, divis
     try:
         _analizza_estratto(import_id, filepath, ext, text, orig_name, safe_name,
                            divisione_id, cfg_ia, timestamp, user_id, remote_addr,
-                           uploads_path, struttura_id, uso, prefisso_errore=prefisso)
+                           uploads_path, struttura_id, uso, prefisso_errore=prefisso,
+                           tipo_noto=tipo_noto)
     except Exception as e:
         raise ValueError(f'{prefisso}{e}') from e
 
 
+_classifica_e_analizza = analizza_import
+
+
 def _analizza_estratto(import_id, filepath, ext, text, orig_name, safe_name,
                        divisione_id, cfg_ia, timestamp, user_id, remote_addr,
-                       uploads_path, struttura_id, uso, prefisso_errore=''):
+                       uploads_path, struttura_id, uso, prefisso_errore='',
+                       tipo_noto=None):
     from ai_service import (
         classify_document_type, classify_document_type_from_pdf,
         capacita_pdf, messaggio_pdf_scansionato, avviso_pdf_non_verificato,
         SOLO_TESTO, NON_VERIFICATO,
     )
     is_scanned = not text or len(text.strip()) < 10
+    if tipo_noto not in ('inventario', 'verbale_manutenzione', 'verifica_elettrica'):
+        tipo_noto = None
 
     classify_model = cfg_ia['model_email']
     if is_scanned and ext == 'pdf':
@@ -471,10 +486,10 @@ def _analizza_estratto(import_id, filepath, ext, text, orig_name, safe_name,
             # fallimento successivo lo sovrascrive col suo motivo.
             execute("UPDATE import_history SET errori_dettaglio=? WHERE id=?",
                     (avviso, import_id))
-        doc_type = classify_document_type_from_pdf(
+        doc_type = tipo_noto or classify_document_type_from_pdf(
             filepath, cfg_ia, classify_model, uso=uso)
     else:
-        doc_type = classify_document_type(text, cfg_ia, classify_model, uso=uso)
+        doc_type = tipo_noto or classify_document_type(text, cfg_ia, classify_model, uso=uso)
 
     if doc_type not in ('inventario', 'verbale_manutenzione', 'verifica_elettrica'):
         _fallisci_import(import_id,
@@ -502,7 +517,7 @@ def _analizza_estratto(import_id, filepath, ext, text, orig_name, safe_name,
 
 
 def _registra_uso_import(cfg_ia, uso, import_id, filepath, ext,
-                         struttura_id, divisione_id, user_id):
+                         struttura_id, divisione_id, user_id, origine='import'):
     """Una riga di uso_ia_principale per l'analisi, se l'ha pagata il
     deployment e se almeno una chiamata e' arrivata al provider (un'analisi
     mai partita non costa nulla). Non solleva mai."""
@@ -512,7 +527,7 @@ def _registra_uso_import(cfg_ia, uso, import_id, filepath, ext,
         from ai_service import modello_effettivo, pagine_documento
         from models import registra_uso_principale
         registra_uso_principale(
-            struttura_id, divisione_id, user_id, import_id, 'import',
+            struttura_id, divisione_id, user_id, import_id, origine,
             cfg_ia.get('provider'), modello_effettivo(cfg_ia, cfg_ia.get('model_import')),
             pagine_documento(filepath, ext), uso)
     except Exception:
@@ -748,6 +763,34 @@ def _match_apparecchi(items, struttura_id=None):
                 {'id': c['id'], 'marca': c['marca'], 'modello': c['modello']}
                 for c in candidati
             ]
+
+
+def riabbina_anteprima(import_id, struttura_id):
+    """Rifa l'abbinamento delle righe `pending` di un'anteprima.
+
+    Serve quando gli apparecchi sono arrivati dopo l'analisi (un inventario
+    importato nel frattempo). Aggiorna `apparecchio_match_id`, `match_confidence`
+    e `dati_estratti` (`_match_ambiguo`). Restituisce le righe senza `_errore`
+    ancora non abbinate.
+    """
+    righe = query_all(
+        "SELECT id, dati_estratti FROM import_preview "
+        "WHERE import_id=? AND stato='pending' ORDER BY riga_numero", (import_id,))
+    dati = [json.loads(r['dati_estratti'] or '{}') for r in righe]
+    da_abbinare = [d for d in dati if not d.get('_errore')]
+    _match_apparecchi(da_abbinare, struttura_id=struttura_id)
+    non_abbinate = 0
+    for r, d in zip(righe, dati):
+        if d.get('_errore'):
+            continue
+        match_id = d.pop('_match_id', None)
+        confidenza = d.pop('_match_confidenza', 1.0 if match_id else 0.0)
+        execute("UPDATE import_preview SET apparecchio_match_id=?, match_confidence=?, "
+                "dati_estratti=? WHERE id=?",
+                (match_id, confidenza, json.dumps(d, ensure_ascii=False), r['id']))
+        if not match_id:
+            non_abbinate += 1
+    return non_abbinate
 
 
 # ---------------------------------------------------------------------------

@@ -1118,6 +1118,37 @@ def split_pdf_pages(filepath, output_dir):
     return page_paths
 
 
+def prima_pagina_pdf(filepath, destinazione):
+    """Scrive la sola prima pagina del PDF in `destinazione` (una cartella,
+    creata se manca) e restituisce il percorso del file."""
+    from pypdf import PdfReader, PdfWriter
+
+    os.makedirs(destinazione, exist_ok=True)
+    writer = PdfWriter()
+    writer.add_page(PdfReader(filepath).pages[0])
+    percorso = os.path.join(destinazione, 'prima_pagina.pdf')
+    with open(percorso, 'wb') as f:
+        writer.write(f)
+    return percorso
+
+
+def intestazione_documento(filepath, ext, max_caratteri=3000):
+    """Il campione di un documento che basta a riconoscerne la struttura.
+
+    PDF: il testo della prima pagina ('' se illeggibile o scansionato).
+    Excel/CSV: le prime 40 righe del testo estratto.
+    """
+    if ext == 'pdf':
+        try:
+            testo = extract_text_from_pdf_page(filepath, 0)
+        except Exception:
+            logger.warning('Intestazione: PDF illeggibile', exc_info=True)
+            return ''
+    else:
+        testo = '\n'.join(extract_text_from_file(filepath, ext).split('\n')[:40])
+    return testo[:max_caratteri]
+
+
 # ---------------------------------------------------------------------------
 # JSON parsing
 # ---------------------------------------------------------------------------
@@ -1293,6 +1324,16 @@ def _testo_classificazione(cfg_ia, sistema, testo_utente, modello, uso, pdf_path
     except RispostaTroncata as e:
         logger.warning('Classificazione troncata (%s): si usa il testo parziale', modello)
         return e.risposta.testo
+
+
+def riconosci_documento(cfg_ia, sistema, testo_utente, *, uso=None, pdf_path=None):
+    """Una chiamata di riconoscimento col modello della posta (`model_email`).
+
+    Stessa regola della classificazione: una risposta troncata non si butta,
+    se ne usa il testo parziale. Con `pdf_path` il PDF viaggia intero.
+    """
+    return _testo_classificazione(cfg_ia, sistema, testo_utente,
+                                  cfg_ia['model_email'], uso, pdf_path=pdf_path)
 
 
 def _tipo_email(risposta):
