@@ -22,7 +22,9 @@ from auth import (admin_required, superadmin_required,
                   tecnico_o_admin_required, operazione_globale_required)
 from models import (query_one, query_all, execute, log_attivita, get_db,
                     formatta_token)
-from ai_service import AI_PROVIDERS, AI_PROVIDER_DEFAULTS
+from ai_service import (AI_PROVIDERS, AI_PROVIDER_DEFAULTS, _PROVIDER_CLOUD,
+                        cataloghi_per_pagina, chiave_catalogo, modelli_con_capacita,
+                        capacita_modello)
 from sicurezza_url import valida_url_ai_locale
 import manutenzione_globale
 from manutenzione_globale import ManutenzioneInCorso
@@ -772,6 +774,20 @@ def configurazione():
             config['smtp_password'] = smtp_password
         config['smtp_use_tls'] = bool(request.form.get('smtp_use_tls'))
 
+        # Provider e modelli IA si salvano anche senza "Test & Salva" (F19):
+        # cambiare modello non richiede di riprovare la connessione. Solo i
+        # campi presenti nel form; un modello vuoto torna al default.
+        provider = request.form.get('default_ai_provider', '').strip()
+        if provider in [p[0] for p in AI_PROVIDERS]:
+            config['default_ai_provider'] = provider
+        for chiave in ('default_ai_import_model', 'default_ai_email_model'):
+            if chiave in request.form:
+                valore = request.form.get(chiave, '').strip()
+                if valore:
+                    config[chiave] = valore
+                else:
+                    config.pop(chiave, None)
+
         save_config(config)
 
         # Operazione globale (@operazione_globale_required): non appartiene
@@ -797,7 +813,9 @@ def configurazione():
         display_config[_k + '_set'] = bool(display_config.get(_k))
 
     return render_template('admin/configurazione.html', config=display_config,
-                           ai_providers=AI_PROVIDERS)
+                           ai_providers=AI_PROVIDERS,
+                           cataloghi=cataloghi_per_pagina(config),
+                           capacita_modello=capacita_modello)
 
 
 @admin_bp.route('/configurazione/test-ai', methods=['POST'])
@@ -874,15 +892,15 @@ def test_default_ai():
         if provider == 'anthropic':
             if not anthropic_key:
                 return jsonify({'ok': False, 'message': 'Chiave API Anthropic non configurata.', 'models': []})
-            models = _fetch_anthropic_models(anthropic_key)
+            models, _ = _fetch_anthropic_models(anthropic_key)
         elif provider == 'gemini':
             if not gemini_key:
                 return jsonify({'ok': False, 'message': 'Chiave API Google Gemini non configurata.', 'models': []})
-            models = _fetch_gemini_models(gemini_key)
+            models, _ = _fetch_gemini_models(gemini_key)
         elif provider == 'openai':
             if not openai_key:
                 return jsonify({'ok': False, 'message': 'Chiave API OpenAI non configurata.', 'models': []})
-            models = _fetch_openai_models(openai_key)
+            models, _ = _fetch_openai_models(openai_key)
         else:
             if not base_url:
                 return jsonify({'ok': False, 'message': 'URL server AI non configurato.', 'models': []})
@@ -893,6 +911,7 @@ def test_default_ai():
         return jsonify({
             'ok': True,
             'models': models,
+            'modelli': modelli_con_capacita(provider, models),
             'message': f'Connessione OK — {len(models)} modelli disponibili',
         })
 
@@ -901,6 +920,42 @@ def test_default_ai():
                         'message': f'Errore HTTP {e.response.status_code}: chiave API non valida o accesso negato.'})
     except Exception as e:
         return jsonify({'ok': False, 'models': [], 'message': f'Errore: {str(e)[:200]}'})
+
+
+@admin_bp.route('/configurazione/aggiorna-modelli', methods=['POST'])
+@operazione_globale_required
+def aggiorna_modelli():
+    """"Aggiorna elenco": interroga il provider e, per i provider cloud,
+    salva l'elenco come catalogo di sistema. La chiave e' quella del campo se
+    compilato (usata e non salvata), altrimenti quella gia' configurata."""
+    from app import load_config, save_config
+    from strutture_bp import elenco_modelli_provider
+
+    dati = request.get_json(silent=True) or request.form
+    provider = (dati.get('provider') or '').strip()
+    config = load_config()
+    if provider in _PROVIDER_CLOUD:
+        credenziale = ((dati.get('api_key') or '').strip()
+                       or ai_chiavi.valore_globale(config, f'{provider}_api_key', ''))
+    else:
+        credenziale = ((dati.get('local_base_url') or '').strip()
+                       or ai_chiavi.valore_globale(config, 'ai_local_base_url', ''))
+
+    esito, stato_http = elenco_modelli_provider(provider, credenziale, config)
+    if not esito['ok']:
+        return jsonify(esito), stato_http
+
+    if esito.pop('_da_api') and provider in _PROVIDER_CLOUD:
+        config[chiave_catalogo(provider)] = {
+            'modelli': [m['id'] for m in esito['modelli']],
+            'aggiornato_il': esito['aggiornato_il'],
+        }
+        save_config(config)
+        esito['salvato'] = True
+        # Operazione globale: non appartiene a nessuna struttura.
+        log_attivita(g.user['id'], 'aggiorna_catalogo_modelli', 'configurazione', None,
+                     provider, request.remote_addr, struttura_id=None)
+    return jsonify(esito)
 
 
 # ============================================================================

@@ -5,7 +5,7 @@ MedInventory - Gestione Strutture (superadmin)
 import httpx
 import os
 import re
-from datetime import datetime
+from datetime import date, datetime
 
 from flask import (
     Blueprint, render_template, request, redirect, url_for,
@@ -18,7 +18,9 @@ from auth import superadmin_required, login_required, tecnico_o_superadmin_requi
 from models import query_all, query_one, execute, log_attivita, get_db, \
     get_struttura_config_all, set_struttura_config, get_struttura_config, \
     upload_subdir, nome_file_unico, percorso_logo_struttura
-from ai_service import ANTHROPIC_MODELS, GEMINI_MODELS, OPENAI_MODELS, AI_PROVIDERS, AI_PROVIDER_DEFAULTS
+from ai_service import (ANTHROPIC_MODELS, GEMINI_MODELS, OPENAI_MODELS, AI_PROVIDERS,
+                        AI_PROVIDER_DEFAULTS, _PROVIDER_CLOUD, cataloghi_per_pagina,
+                        modelli_con_capacita, capacita_modello)
 from sicurezza_url import valida_url_ai_locale
 
 strutture_bp = Blueprint('strutture', __name__, url_prefix='/strutture')
@@ -627,69 +629,139 @@ def elimina(struttura_id):
     return redirect(url_for('strutture.index'))
 
 
-def _fetch_anthropic_models(api_key):
-    """Fetch available Anthropic models via /v1/models API. Falls back to hardcoded list on network errors.
-    Raises on HTTP errors (invalid key, server error) so the caller can return ok: False."""
-    import httpx
+# I fetcher dei provider cloud restituiscono (ids, da_api). da_api e' False
+# quando l'API non ha risposto (errore di rete) o non ha elencato nessun
+# modello di chat: allora ids e' l'elenco di riserva scritto nel codice, utile
+# per riempire un menu ma da non salvare mai come catalogo (F23). Gli errori
+# HTTP (chiave non valida, server in errore) risalgono al chiamante.
+
+# Nomi che non sono modelli di chat/analisi: embedding, sintesi e
+# trascrizione vocale, immagini, moderazione, question answering.
+_NON_CHAT = re.compile(r'embedding|tts|whisper|dall-e|imagen|aqa|moderation')
+# OpenAI: solo gpt-* e la serie o<cifra>, senza le varianti audio/immagine/
+# realtime/ricerca che non servono come modello di analisi.
+_OPENAI_CHAT = re.compile(r'^(gpt-|o\d)')
+_OPENAI_NON_CHAT = re.compile(r'tts|transcribe|audio|image|realtime|embedding|search')
+
+
+def _senza_doppioni(ids):
+    visti = []
+    for m in ids:
+        if m and m not in visti:
+            visti.append(m)
+    return visti
+
+
+def _elenco_api(scarica, riserva):
     try:
+        ids = _senza_doppioni(scarica())
+    except httpx.HTTPStatusError:
+        raise
+    except Exception:
+        return [m[0] for m in riserva], False
+    if not ids:
+        return [m[0] for m in riserva], False
+    return ids, True
+
+
+def _fetch_anthropic_models(api_key):
+    """Modelli Anthropic da /v1/models: (ids, da_api)."""
+    def scarica():
         with httpx.Client(timeout=10.0) as client:
             r = client.get(
                 'https://api.anthropic.com/v1/models',
-                headers={'x-api-key': api_key, 'anthropic-version': '2023-06-01'}
+                headers={'x-api-key': api_key, 'anthropic-version': '2023-06-01'},
+                params={'limit': 1000},
             )
             r.raise_for_status()
-            data = r.json()
-            ids = [m['id'] for m in data.get('data', []) if m.get('id')]
-            return ids if ids else [m[0] for m in ANTHROPIC_MODELS]
-    except httpx.HTTPStatusError:
-        raise
-    except Exception:
-        return [m[0] for m in ANTHROPIC_MODELS]
+            return [m['id'] for m in r.json().get('data', []) if m.get('id')]
+    return _elenco_api(scarica, ANTHROPIC_MODELS)
 
 
 def _fetch_gemini_models(api_key):
-    """Fetch available Gemini models via /v1beta/models API. Falls back to hardcoded list on network errors.
-    Raises on HTTP errors (invalid key, server error) so the caller can return ok: False."""
-    import httpx
-    try:
+    """Modelli Gemini da /v1beta/models: (ids, da_api). La chiave va
+    nell'header x-goog-api-key, mai nell'URL (finirebbe nei log)."""
+    def scarica():
         with httpx.Client(timeout=10.0) as client:
             r = client.get(
                 'https://generativelanguage.googleapis.com/v1beta/models',
-                params={'key': api_key}
+                headers={'x-goog-api-key': api_key},
+                params={'pageSize': 1000},
             )
             r.raise_for_status()
-            data = r.json()
-            ids = [
+            return [
                 m['name'].split('/')[-1]
-                for m in data.get('models', [])
-                if 'generateContent' in m.get('supportedGenerationMethods', [])
+                for m in r.json().get('models', [])
+                if m.get('name')
+                and 'generateContent' in m.get('supportedGenerationMethods', [])
+                and not _NON_CHAT.search(m['name'].split('/')[-1].lower())
             ]
-            return ids if ids else [m[0] for m in GEMINI_MODELS]
-    except httpx.HTTPStatusError:
-        raise
-    except Exception:
-        return [m[0] for m in GEMINI_MODELS]
+    return _elenco_api(scarica, GEMINI_MODELS)
 
 
 def _fetch_openai_models(api_key):
-    """Fetch available OpenAI models via /v1/models API. Falls back to hardcoded list on network errors.
-    Raises on HTTP errors (invalid key, server error) so the caller can return ok: False."""
-    import httpx
-    try:
+    """Modelli OpenAI da /v1/models: (ids, da_api), solo gpt-* e o<cifra>."""
+    def scarica():
         with httpx.Client(timeout=10.0) as client:
             r = client.get(
                 'https://api.openai.com/v1/models',
                 headers={'Authorization': f'Bearer {api_key}'}
             )
             r.raise_for_status()
-            data = r.json()
-            ids = [m['id'] for m in data.get('data', []) if m.get('id')]
-            gpt_ids = [m for m in ids if m.startswith('gpt-')]
-            return gpt_ids if gpt_ids else ids if ids else [m[0] for m in OPENAI_MODELS]
-    except httpx.HTTPStatusError:
-        raise
-    except Exception:
-        return [m[0] for m in OPENAI_MODELS]
+            ids = [m['id'] for m in r.json().get('data', []) if m.get('id')]
+            return [m for m in ids
+                    if _OPENAI_CHAT.match(m.lower())
+                    and not _OPENAI_NON_CHAT.search(m.lower())]
+    return _elenco_api(scarica, OPENAI_MODELS)
+
+
+_FETCHER_CLOUD = {
+    'anthropic': ('_fetch_anthropic_models', 'Chiave API Anthropic non configurata.'),
+    'gemini':    ('_fetch_gemini_models', 'Chiave API Google Gemini non configurata.'),
+    'openai':    ('_fetch_openai_models', 'Chiave API OpenAI non configurata.'),
+}
+
+
+def elenco_modelli_provider(provider, credenziale, config):
+    """"Aggiorna elenco", comune alla pagina di sistema e a quella di
+    struttura: interroga il provider con `credenziale` (chiave API per i
+    cloud, URL del server per i locali) e non salva niente. Restituisce
+    (esito, stato_http); esito['_da_api'] dice al chiamante se l'elenco puo'
+    diventare un catalogo, e va tolto prima di rispondere."""
+    vuoto = {'ok': False, 'modelli': [], 'aggiornato_il': None, 'salvato': False,
+             '_da_api': False}
+    if provider not in [p[0] for p in AI_PROVIDERS]:
+        return dict(vuoto, message=f'Provider non valido: {provider}'), 400
+    try:
+        if provider in _FETCHER_CLOUD:
+            nome_fetcher, manca = _FETCHER_CLOUD[provider]
+            if not credenziale:
+                return dict(vuoto, message=manca), 200
+            # Risolto per nome a ogni chiamata: i test sostituiscono il fetcher
+            # sul modulo.
+            ids, da_api = globals()[nome_fetcher](credenziale)
+        else:
+            if not credenziale:
+                return dict(vuoto, message='URL server AI non configurato.'), 200
+            ids, da_api = _fetch_local_models(credenziale, config), True
+    except httpx.HTTPStatusError as e:
+        return dict(vuoto, message=f'Errore HTTP {e.response.status_code}: '
+                                   'chiave API non valida o accesso negato.'), 200
+    except Exception as e:
+        return dict(vuoto, message=f'Errore: {str(e)[:200]}'), 200
+
+    messaggio = f'{len(ids)} modelli disponibili'
+    if not da_api:
+        messaggio = ('Il provider non ha risposto: elenco predefinito, non salvato '
+                     'come catalogo.')
+    return {
+        'ok': True,
+        'message': messaggio,
+        'modelli': modelli_con_capacita(provider, ids),
+        'aggiornato_il': date.today().isoformat() if da_api else None,
+        'salvato': False,
+        '_da_api': da_api,
+    }, 200
 
 
 def _fetch_local_models(base_url, allowlist=None):
@@ -701,7 +773,6 @@ def _fetch_local_models(base_url, allowlist=None):
     sta qui e non solo nella rotta perche' e' questa la funzione che apre la
     connessione.
     """
-    import httpx
     base_url = valida_url_ai_locale(base_url, allowlist)
     try:
         with httpx.Client(timeout=10.0) as client:
@@ -747,6 +818,9 @@ def config(struttura_id):
     if not struttura:
         flash('Struttura non trovata.', 'danger')
         return redirect(url_for('strutture.index') if not is_admin_only else url_for('index'))
+
+    if request.method == 'POST' and request.form.get('azione') == 'modelli':
+        return _salva_modelli_struttura(struttura_id)
 
     if request.method == 'POST':
         if is_admin_only:
@@ -800,6 +874,7 @@ def config(struttura_id):
               for chiave in ai_chiavi.CHIAVI_AI}
     cfg_ai_ereditate = {chiave for chiave in ai_chiavi.CHIAVI_AI
                         if not cfg.get(chiave)}
+    # Il catalogo e' di sistema: la pagina di struttura lo legge soltanto.
     return render_template('strutture/config.html',
                            struttura=struttura,
                            cfg=cfg,
@@ -807,9 +882,72 @@ def config(struttura_id):
                            cfg_ai_ereditate=cfg_ai_ereditate,
                            is_admin_only=is_admin_only,
                            ai_providers=AI_PROVIDERS,
-                           anthropic_models=ANTHROPIC_MODELS,
-                           gemini_models=GEMINI_MODELS,
-                           openai_models=OPENAI_MODELS)
+                           cataloghi=cataloghi_per_pagina(config_globale),
+                           capacita_modello=capacita_modello)
+
+
+def _salva_modelli_struttura(struttura_id):
+    """Salva provider e modelli della struttura senza il test di connessione
+    (F19). Il chiamante ha gia' verificato ruolo e struttura. Un valore vuoto
+    toglie l'override e riaggancia la struttura al default di sistema; il
+    provider si scrive solo se diverso da quello che la struttura usa gia',
+    altrimenti salvare i modelli lo congelerebbe come override."""
+    cfg = get_struttura_config_all(struttura_id)
+    config_globale = current_app.config.get('APP_CONFIG') or {}
+    modifiche = []
+
+    provider = (request.form.get('ai_provider') or '').strip()
+    if provider in [p[0] for p in AI_PROVIDERS] and \
+            provider != ai_chiavi.risolvi('ai_provider', cfg.get('ai_provider'), config_globale):
+        set_struttura_config(struttura_id, 'ai_provider', provider)
+        modifiche.append(f'provider {provider}')
+
+    for chiave in ('ai_import_model', 'ai_email_model'):
+        if chiave not in request.form:
+            continue
+        valore = request.form.get(chiave, '').strip()
+        if valore:
+            set_struttura_config(struttura_id, chiave, valore)
+        else:
+            execute("DELETE FROM strutture_config WHERE struttura_id=? AND chiave=?",
+                    (struttura_id, chiave))
+        modifiche.append(f'{chiave} {valore or "(sistema)"}')
+
+    log_attivita(g.user['id'], 'modifica', 'strutture_config', struttura_id,
+                 'Modelli IA salvati: ' + (', '.join(modifiche) or 'nessuna modifica'),
+                 request.remote_addr, struttura_id=struttura_id)
+    flash('Modelli IA salvati.', 'success')
+    return redirect(url_for('strutture.config', struttura_id=struttura_id))
+
+
+@strutture_bp.route('/<int:struttura_id>/config/aggiorna-modelli', methods=['POST'])
+@login_required
+def aggiorna_modelli_struttura(struttura_id):
+    """"Aggiorna elenco" per la struttura: elenco fresco dal provider con la
+    credenziale che la struttura userebbe davvero. Non salva mai il catalogo,
+    che e' configurazione di sistema."""
+    # Stessi controlli di ruolo di test_ai_config.
+    ruolo = g.user['ruolo']
+    if ruolo not in ('admin', 'superadmin'):
+        return jsonify({'ok': False, 'message': 'Accesso non autorizzato'}), 403
+    if ruolo == 'admin' and g.user.get('struttura_id') != struttura_id:
+        return jsonify({'ok': False, 'message': 'Struttura non consentita'}), 403
+    if not query_one("SELECT id FROM strutture WHERE id = ?", (struttura_id,)):
+        return jsonify({'ok': False, 'message': 'Struttura non trovata'}), 404
+
+    dati = request.get_json(silent=True) or request.form
+    provider = (dati.get('provider') or '').strip()
+    cfg = get_struttura_config_all(struttura_id)
+    config_globale = current_app.config.get('APP_CONFIG') or {}
+    chiave = f'{provider}_api_key' if provider in _PROVIDER_CLOUD else 'ai_local_base_url'
+    credenziale = ((dati.get('api_key' if provider in _PROVIDER_CLOUD else 'local_base_url')
+                    or '').strip()
+                   or ai_chiavi.risolvi(chiave, cfg.get(chiave), config_globale) or '')
+
+    # L'allowlist degli URL locali e' sempre quella di sistema.
+    esito, stato_http = elenco_modelli_provider(provider, credenziale, config_globale)
+    esito.pop('_da_api', None)
+    return jsonify(esito), stato_http
 
 
 @strutture_bp.route('/<int:struttura_id>/config/test-ai', methods=['POST'])
@@ -881,15 +1019,15 @@ def test_ai_config(struttura_id):
         if provider == 'anthropic':
             if not active_anthropic_key:
                 return jsonify({'ok': False, 'message': 'Chiave API Anthropic non configurata.', 'models': []})
-            models = _fetch_anthropic_models(active_anthropic_key)
+            models, _ = _fetch_anthropic_models(active_anthropic_key)
         elif provider == 'gemini':
             if not active_gemini_key:
                 return jsonify({'ok': False, 'message': 'Chiave API Google Gemini non configurata.', 'models': []})
-            models = _fetch_gemini_models(active_gemini_key)
+            models, _ = _fetch_gemini_models(active_gemini_key)
         elif provider == 'openai':
             if not active_openai_key:
                 return jsonify({'ok': False, 'message': 'Chiave API OpenAI non configurata.', 'models': []})
-            models = _fetch_openai_models(active_openai_key)
+            models, _ = _fetch_openai_models(active_openai_key)
         else:
             if not active_base_url:
                 return jsonify({'ok': False, 'message': 'URL server AI non configurato.', 'models': []})
@@ -901,6 +1039,7 @@ def test_ai_config(struttura_id):
         return jsonify({
             'ok': True,
             'models': models,
+            'modelli': modelli_con_capacita(provider, models),
             'message': f'Connessione OK — {len(models)} modelli disponibili'
         })
 

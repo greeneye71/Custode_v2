@@ -2,6 +2,9 @@
 {% block title %}Configurazione - {{ app_name }}{% endblock %}
 
 {% block content %}
+{% from 'partials/modelli_ia.html' import select_modello, data_catalogo, script_modelli %}
+{% set provider_corrente = config.get('default_ai_provider') or 'anthropic' %}
+{% set catalogo_corrente = cataloghi.get(provider_corrente, {'modelli': [], 'aggiornato_il': None}) %}
 <div class="page-header">
     <h2><i class="bi bi-gear me-2"></i>Configurazione</h2>
     <p class="text-muted mb-0">Impostazioni generali dell'applicazione</p>
@@ -22,7 +25,8 @@
 
           <div class="col-md-4">
             <label class="form-label">Provider AI predefinito</label>
-            <select class="form-select" id="default_ai_provider" onchange="toggleDefaultAIFields()">
+            <select class="form-select" id="default_ai_provider" name="default_ai_provider"
+                    form="formConfigurazione" onchange="cambioProviderDefault()">
               <option value="">— Nessuno —</option>
               {% for pid, plabel in ai_providers %}
               <option value="{{ pid }}"
@@ -38,18 +42,27 @@
             <label class="form-label">Anthropic API Key</label>
             <input type="password" class="form-control" id="def_api_key"
                    placeholder="{{ 'Configurata — lascia vuoto per non modificare' if config.get('default_anthropic_api_key_set') else 'sk-ant-api...' }}">
+            {% if config.get('default_anthropic_api_key_set') %}
+            <div class="form-text">Già configurata: lascia vuoto per mantenerla</div>
+            {% endif %}
           </div>
 
           <div class="col-md-8" id="def_gemini_key" style="display:none;">
             <label class="form-label">Google Gemini API Key</label>
             <input type="password" class="form-control" id="def_gemini_api_key"
                    placeholder="{{ 'Configurata — lascia vuoto per non modificare' if config.get('default_gemini_api_key_set') else 'AIza...' }}">
+            {% if config.get('default_gemini_api_key_set') %}
+            <div class="form-text">Già configurata: lascia vuoto per mantenerla</div>
+            {% endif %}
           </div>
 
           <div class="col-md-8" id="def_openai_key" style="display:none;">
             <label class="form-label">OpenAI API Key</label>
             <input type="password" class="form-control" id="def_openai_api_key"
                    placeholder="{{ 'Configurata — lascia vuoto per non modificare' if config.get('default_openai_api_key_set') else 'sk-...' }}">
+            {% if config.get('default_openai_api_key_set') %}
+            <div class="form-text">Già configurata: lascia vuoto per mantenerla</div>
+            {% endif %}
           </div>
 
           <div class="col-md-6" id="def_local_url" style="display:none;">
@@ -68,25 +81,19 @@
           </div>
 
           <div class="col-md-6" id="def_import_model_wrap" style="display:none;">
-            <label class="form-label">Modello Import Inventario</label>
-            <select class="form-select" id="def_import_model">
-              {% if config.get('default_ai_import_model') %}
-              <option value="{{ config.get('default_ai_import_model') }}" selected>{{ config.get('default_ai_import_model') }}</option>
-              {% else %}
-              <option value="">— esegui il test per vedere i modelli disponibili —</option>
-              {% endif %}
-            </select>
+            {{ select_modello('def_import_model', 'default_ai_import_model', 'Modello Import Inventario',
+                              config.get('default_ai_import_model'), provider_corrente, catalogo_corrente,
+                              capacita_modello, form_id='formConfigurazione') }}
           </div>
 
           <div class="col-md-6" id="def_email_model_wrap" style="display:none;">
-            <label class="form-label">Modello Email e Verifiche</label>
-            <select class="form-select" id="def_email_model">
-              {% if config.get('default_ai_email_model') %}
-              <option value="{{ config.get('default_ai_email_model') }}" selected>{{ config.get('default_ai_email_model') }}</option>
-              {% else %}
-              <option value="">— esegui il test per vedere i modelli disponibili —</option>
-              {% endif %}
-            </select>
+            {{ select_modello('def_email_model', 'default_ai_email_model', 'Modello Email e Verifiche',
+                              config.get('default_ai_email_model'), provider_corrente, catalogo_corrente,
+                              capacita_modello, form_id='formConfigurazione') }}
+          </div>
+
+          <div class="col-12" id="def_catalogo_wrap" style="display:none;">
+            {{ data_catalogo('def_catalogo_data', catalogo_corrente) }}
           </div>
 
           <div class="col-12" id="def_ai_test_result" style="display:none;"></div>
@@ -97,6 +104,17 @@
               <i class="bi bi-lightning-charge me-1" id="def_ai_btn_icon"></i>
               Test &amp; Salva configurazione AI
             </button>
+            <button type="button" class="btn btn-outline-secondary" onclick="aggiornaElencoDefault()"
+                    id="btn_def_aggiorna_elenco">
+              <i class="bi bi-arrow-clockwise me-1"></i>Aggiorna elenco
+            </button>
+            <button type="submit" class="btn btn-outline-primary" form="formConfigurazione">
+              <i class="bi bi-check-lg me-1"></i>Salva modelli
+            </button>
+            <div class="form-text">
+              "Aggiorna elenco" usa la chiave gia' configurata se il campo e' vuoto.
+              "Salva modelli" salva provider e modelli senza provare la connessione.
+            </div>
           </div>
 
         </div>
@@ -105,7 +123,7 @@
   </div>
 </div>
 
-<form method="POST">
+<form method="POST" id="formConfigurazione">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="row g-4">
         <div class="col-lg-8">
@@ -406,8 +424,44 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 </form>
 
+{{ script_modelli() }}
 <script>
 var _defTestAiUrl = "{{ url_for('admin.test_default_ai') }}";
+var _defAggiornaUrl = "{{ url_for('admin.aggiorna_modelli') }}";
+var CATALOGHI_DEFAULT = {{ cataloghi | tojson }};
+var _campiChiaveDefault = {anthropic: 'def_api_key', gemini: 'def_gemini_api_key', openai: 'def_openai_api_key'};
+
+function cambioProviderDefault() {
+    toggleDefaultAIFields();
+    var p = document.getElementById('default_ai_provider').value;
+    var catalogo = CATALOGHI_DEFAULT[p] || {modelli: [], aggiornato_il: null};
+    riempiMenuModello(document.getElementById('def_import_model'), catalogo.modelli);
+    riempiMenuModello(document.getElementById('def_email_model'), catalogo.modelli);
+    document.getElementById('def_catalogo_data').textContent = CATALOGHI_DEFAULT[p] ? testoAggiornato(catalogo) : '';
+}
+
+function aggiornaElencoDefault() {
+    var p = document.getElementById('default_ai_provider').value;
+    var campo = document.getElementById(_campiChiaveDefault[p] || '');
+    var payload = {
+        provider: p,
+        api_key: campo ? campo.value : '',
+        local_base_url: (document.getElementById('def_local_base_url') || {}).value || ''
+    };
+    chiediElencoModelli(_defAggiornaUrl, payload, document.getElementById('btn_def_aggiorna_elenco'),
+        function (esito) {
+            var div = document.getElementById('def_ai_test_result');
+            div.style.display = '';
+            mostraEsitoAi(div, !!esito.ok, esito.message || '');
+            if (!esito.ok) return;
+            riempiMenuModello(document.getElementById('def_import_model'), esito.modelli);
+            riempiMenuModello(document.getElementById('def_email_model'), esito.modelli);
+            if (esito.salvato) {
+                CATALOGHI_DEFAULT[p] = {modelli: esito.modelli, aggiornato_il: esito.aggiornato_il};
+                document.getElementById('def_catalogo_data').textContent = testoAggiornato(CATALOGHI_DEFAULT[p]);
+            }
+        });
+}
 
 function toggleDefaultAIFields() {
     var p = document.getElementById('default_ai_provider').value;
@@ -425,6 +479,7 @@ function toggleDefaultAIFields() {
     show('def_local_model',        isLocal);
     show('def_import_model_wrap',  p !== '');
     show('def_email_model_wrap',   p !== '');
+    show('def_catalogo_wrap',      isCloud);
     show('def_ai_actions',         p !== '');
 }
 
@@ -462,8 +517,8 @@ function testSalvaDefaultAI() {
         if (result.ok) {
             mostraEsitoAi(div, true, result.message);
             if (result.models && result.models.length > 0) {
-                populateDefModelSelect('def_import_model', result.models, payload.ai_import_model);
-                populateDefModelSelect('def_email_model',  result.models, payload.ai_email_model);
+                riempiMenuModello(document.getElementById('def_import_model'), result.modelli, payload.ai_import_model);
+                riempiMenuModello(document.getElementById('def_email_model'),  result.modelli, payload.ai_email_model);
             }
         } else {
             mostraEsitoAi(div, false, result.message);
@@ -495,34 +550,11 @@ function mostraEsitoAi(div, ok, messaggio) {
     div.appendChild(riquadro);
 }
 
-function populateDefModelSelect(selectId, models, currentValue) {
-    var select = document.getElementById(selectId);
-    var prev = currentValue || select.value;
-    select.innerHTML = '';
-    if (!prev) {
-        var ph = document.createElement('option');
-        ph.value = '';
-        ph.textContent = '— seleziona modello —';
-        select.appendChild(ph);
-    }
-    models.forEach(function(m) {
-        var opt = document.createElement('option');
-        opt.value = m;
-        opt.textContent = m;
-        if (m === prev) opt.selected = true;
-        select.appendChild(opt);
-    });
-    if (prev && !models.includes(prev)) {
-        var custom = document.createElement('option');
-        custom.value = prev;
-        custom.textContent = prev + ' (personalizzato)';
-        custom.selected = true;
-        select.insertBefore(custom, select.firstChild);
-    }
-    if (!select.value && models.length > 0) select.value = models[0];
-}
-
-document.addEventListener('DOMContentLoaded', toggleDefaultAIFields);
+document.addEventListener('DOMContentLoaded', function () {
+    toggleDefaultAIFields();
+    aggiornaBadgeModello(document.getElementById('def_import_model'));
+    aggiornaBadgeModello(document.getElementById('def_email_model'));
+});
 
 (function () {
     function wireModal(modalId, inputId, btnId, formId) {

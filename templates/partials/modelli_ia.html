@@ -1,0 +1,129 @@
+{# Menu dei modelli IA, condiviso fra configurazione di sistema e di struttura.
+
+   select_modello() disegna il menu gia' riempito al caricamento: catalogo
+   salvato del provider corrente, piu' il modello corrente anche quando il
+   catalogo non lo elenca (le installazioni esistenti hanno modelli che il
+   catalogo puo' non avere). Ogni opzione porta la capacita' ("legge PDF",
+   "solo testo", "non verificato") nell'etichetta e in data-capacita; il
+   badge e l'avviso sotto il menu seguono l'opzione scelta.
+
+   `ereditato`: sulla pagina di struttura, il modello di sistema usato finche'
+   la struttura non ne salva uno suo. Resta come prima opzione con valore
+   vuoto, cosi' salvarla non crea un override. #}
+{% macro select_modello(id, name, etichetta, corrente, provider, catalogo, capacita_modello, form_id=None, ereditato=None) %}
+{% set ids = catalogo.modelli | map(attribute='id') | list %}
+<label class="form-label" for="{{ id }}">{{ etichetta }}
+  <span class="badge ms-1" id="{{ id }}_badge" style="display:none;"></span>
+</label>
+<select class="form-select" id="{{ id }}" name="{{ name }}"{% if form_id %} form="{{ form_id }}"{% endif %}
+        onchange="aggiornaBadgeModello(this)">
+  {% if ereditato %}
+  <option value="" data-ereditato="1" data-capacita="{{ capacita_modello(provider, ereditato) }}"{% if not corrente %} selected{% endif %}>{{ ereditato }} — dalla configurazione di sistema</option>
+  {% elif not corrente %}
+  <option value="" selected>— seleziona modello o premi "Aggiorna elenco" —</option>
+  {% endif %}
+  {% if corrente and corrente not in ids %}
+  <option value="{{ corrente }}" selected data-capacita="{{ capacita_modello(provider, corrente) }}">{{ corrente }} (attuale) · {{ capacita_modello(provider, corrente) }}</option>
+  {% endif %}
+  {% for m in catalogo.modelli %}
+  <option value="{{ m.id }}" data-capacita="{{ m.capacita }}"{% if m.id == corrente %} selected{% endif %}>{{ m.id }} · {{ m.capacita }}</option>
+  {% endfor %}
+</select>
+<div class="alert alert-warning py-1 px-2 mt-1 mb-0 small" id="{{ id }}_avviso" style="display:none;">
+  <i class="bi bi-exclamation-triangle me-1"></i>I PDF scansionati non saranno letti da questo modello
+</div>
+{% endmacro %}
+
+{% macro data_catalogo(id, catalogo) %}
+<div class="form-text" id="{{ id }}">
+  {%- if catalogo.aggiornato_il -%}
+  Aggiornato il {{ catalogo.aggiornato_il.split('-') | reverse | join('/') }}
+  {%- else -%}
+  Elenco non ancora scaricato: premi "Aggiorna elenco"
+  {%- endif -%}
+</div>
+{% endmacro %}
+
+{% macro script_modelli() %}
+<script>
+function dataItaliana(iso) {
+    return iso ? iso.split('-').reverse().join('/') : '';
+}
+
+function testoAggiornato(catalogo) {
+    return (catalogo && catalogo.aggiornato_il)
+        ? 'Aggiornato il ' + dataItaliana(catalogo.aggiornato_il)
+        : 'Elenco non ancora scaricato: premi "Aggiorna elenco"';
+}
+
+function aggiornaBadgeModello(select) {
+    var opt = select.options[select.selectedIndex];
+    var cap = opt ? (opt.getAttribute('data-capacita') || '') : '';
+    var badge = document.getElementById(select.id + '_badge');
+    var avviso = document.getElementById(select.id + '_avviso');
+    if (badge) {
+        badge.textContent = cap;
+        badge.className = 'badge ms-1 ' + (cap === 'legge PDF' ? 'text-bg-success'
+                                          : cap === 'solo testo' ? 'text-bg-warning'
+                                          : 'text-bg-secondary');
+        badge.style.display = cap ? '' : 'none';
+    }
+    if (avviso) avviso.style.display = (cap === 'solo testo') ? '' : 'none';
+}
+
+// Ricostruisce il menu con `modelli` ([{id, capacita}]) senza perdere la
+// scelta corrente: l'opzione "dalla configurazione di sistema" resta, e un
+// modello che l'elenco non ha resta come "(attuale)". Solo textContent: gli
+// id arrivano dal provider e non diventano mai markup.
+function riempiMenuModello(select, modelli, corrente) {
+    var valore = (corrente !== undefined) ? corrente : select.value;
+    var ereditato = select.querySelector('option[data-ereditato]');
+    var capCorrente = '';
+    for (var i = 0; i < select.options.length; i++) {
+        if (select.options[i].value === valore) {
+            capCorrente = select.options[i].getAttribute('data-capacita') || '';
+        }
+    }
+    select.textContent = '';
+    function aggiungi(val, testo, cap) {
+        var opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = testo;
+        if (cap) opt.setAttribute('data-capacita', cap);
+        select.appendChild(opt);
+        return opt;
+    }
+    if (ereditato) {
+        select.appendChild(ereditato);
+    } else if (!valore) {
+        aggiungi('', '— seleziona modello o premi "Aggiorna elenco" —', '');
+    }
+    var ids = modelli.map(function (m) { return m.id; });
+    if (valore && ids.indexOf(valore) === -1) {
+        aggiungi(valore, valore + ' (attuale)' + (capCorrente ? ' · ' + capCorrente : ''), capCorrente);
+    }
+    modelli.forEach(function (m) {
+        aggiungi(m.id, m.capacita ? m.id + ' · ' + m.capacita : m.id, m.capacita);
+    });
+    select.value = valore;
+    aggiornaBadgeModello(select);
+}
+
+// POST a "Aggiorna elenco". Il token CSRF lo aggiunge il wrapper di fetch()
+// in base.html. `alFinire(esito)` riceve la risposta JSON.
+function chiediElencoModelli(url, payload, pulsante, alFinire) {
+    pulsante.disabled = true;
+    fetch(url, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload)
+    })
+    .then(function (r) { return r.json(); })
+    .then(function (esito) { pulsante.disabled = false; alFinire(esito); })
+    .catch(function (err) {
+        pulsante.disabled = false;
+        alFinire({ok: false, message: 'Errore di rete: ' + err, modelli: []});
+    });
+}
+</script>
+{% endmacro %}

@@ -1,0 +1,448 @@
+"""Catalogo modelli: elenco salvato nella configurazione di sistema, "Aggiorna
+elenco" senza reinserire la chiave, filtri dei fetcher e pagine di
+configurazione che mostrano il menu gia' al caricamento.
+
+Il catalogo e' configurazione di sistema: lo scrive solo la rotta globale e
+solo per i provider cloud. Il refresh lato struttura restituisce l'elenco
+fresco ma non lo salva mai.
+"""
+import datetime
+
+import pytest
+from werkzeug.security import generate_password_hash
+
+import app as modulo_app
+import strutture_bp
+
+
+# ---------------------------------------------------------------------------
+# Scenario
+# ---------------------------------------------------------------------------
+
+def _utente(email, ruolo, struttura):
+    from models import execute
+    execute("INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,struttura_id,primo_accesso) "
+            "VALUES (?,?,'N','C',?,?,0)",
+            (email, generate_password_hash('Passw0rd!'), ruolo, struttura))
+
+
+@pytest.fixture
+def scenario(app, monkeypatch):
+    """Due strutture, un superadmin e l'admin della prima. save_config() non
+    tocca il config.local.json reale: registra le chiamate e basta (la
+    configurazione in memoria e' gia' quella modificata dalla rotta)."""
+    from models import execute
+    salvataggi = []
+    monkeypatch.setattr(modulo_app, 'save_config',
+                        lambda config: salvataggi.append(dict(config)))
+    config = app.config['APP_CONFIG']
+    for chiave in ('catalogo_modelli_anthropic', 'catalogo_modelli_gemini',
+                   'catalogo_modelli_openai'):
+        config.pop(chiave, None)
+    with app.app_context():
+        a = execute("INSERT INTO strutture (nome,codice,attiva) VALUES ('Clinica A','A',1)").lastrowid
+        b = execute("INSERT INTO strutture (nome,codice,attiva) VALUES ('Clinica B','B',1)").lastrowid
+        _utente('super@x.it', 'superadmin', None)
+        _utente('admin@a.it', 'admin', a)
+    return {'a': a, 'b': b, 'salvataggi': salvataggi, 'config': config}
+
+
+def entra(client, email):
+    client.post('/login', data={'email': email, 'password': 'Passw0rd!'})
+
+
+# ---------------------------------------------------------------------------
+# Refresh globale (superadmin)
+# ---------------------------------------------------------------------------
+
+def test_refresh_superadmin_salva_e_rilegge(client, scenario, monkeypatch):
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models',
+                        lambda k: (['gemini-2.5-flash', 'gemini-2.5-pro'], True))
+    scenario['config']['default_gemini_api_key'] = 'g-sys'
+    scenario['config']['default_ai_provider'] = 'gemini'
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione/aggiorna-modelli', data={'provider': 'gemini'})
+    assert r.status_code == 200
+    assert r.json['salvato'] is True
+    assert r.json['aggiornato_il'] == datetime.date.today().isoformat()
+    assert modulo_app.load_config()['catalogo_modelli_gemini']['modelli'] == \
+        ['gemini-2.5-flash', 'gemini-2.5-pro']
+    assert len(scenario['salvataggi']) == 1
+    # menu riempito al caricamento, senza premere niente
+    pagina = client.get('/admin/configurazione').get_data(as_text=True)
+    assert 'value="gemini-2.5-pro"' in pagina
+    assert 'Aggiornato il' in pagina
+
+
+def test_refresh_superadmin_registra_l_attivita(app, client, scenario, monkeypatch):
+    from models import query_one
+    monkeypatch.setattr(strutture_bp, '_fetch_openai_models', lambda k: (['gpt-4.1'], True))
+    scenario['config']['default_openai_api_key'] = 'o-sys'
+    entra(client, 'super@x.it')
+    client.post('/admin/configurazione/aggiorna-modelli', data={'provider': 'openai'})
+    with app.app_context():
+        riga = query_one("SELECT * FROM log_attivita WHERE azione = 'aggiorna_catalogo_modelli'")
+    assert riga is not None
+    assert riga['dettagli'] == 'openai'
+    assert riga['struttura_id'] is None
+
+
+def test_refresh_usa_chiave_salvata_con_campo_vuoto(client, scenario, monkeypatch):
+    passate = []
+
+    def finto(chiave):
+        passate.append(chiave)
+        return ['gemini-2.5-flash'], True
+
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models', finto)
+    scenario['config']['default_gemini_api_key'] = 'g-sys'
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione/aggiorna-modelli',
+                    data={'provider': 'gemini', 'api_key': ''})
+    assert r.status_code == 200
+    assert passate == ['g-sys']
+    # la chiave non torna mai indietro nella risposta
+    assert b'g-sys' not in r.data
+
+
+def test_refresh_con_chiave_nel_campo_non_la_salva(client, scenario, monkeypatch):
+    passate = []
+
+    def finto(chiave):
+        passate.append(chiave)
+        return ['gemini-2.5-flash'], True
+
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models', finto)
+    scenario['config']['default_gemini_api_key'] = 'g-sys'
+    entra(client, 'super@x.it')
+    client.post('/admin/configurazione/aggiorna-modelli',
+                data={'provider': 'gemini', 'api_key': 'g-nuova'})
+    assert passate == ['g-nuova']
+    assert scenario['config']['default_gemini_api_key'] == 'g-sys'
+
+
+def test_refresh_senza_chiave_rifiutato(client, scenario, monkeypatch):
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models',
+                        lambda k: pytest.fail('il fetcher non va chiamato senza chiave'))
+    scenario['config'].pop('default_gemini_api_key', None)
+    scenario['config'].pop('gemini_api_key', None)
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione/aggiorna-modelli', data={'provider': 'gemini'})
+    assert r.json['ok'] is False
+    assert r.json['salvato'] is False
+    assert 'catalogo_modelli_gemini' not in scenario['config']
+
+
+def test_refresh_con_elenco_di_riserva_non_salva(client, scenario, monkeypatch):
+    """F23: se l'API non ha risposto il fetcher restituisce l'elenco di
+    riserva; non diventa mai il catalogo."""
+    monkeypatch.setattr(strutture_bp, '_fetch_openai_models', lambda k: (['gpt-4o'], False))
+    scenario['config']['default_openai_api_key'] = 'o-sys'
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione/aggiorna-modelli', data={'provider': 'openai'})
+    assert r.json['salvato'] is False
+    assert r.json['modelli'] == [{'id': 'gpt-4o', 'capacita': 'legge PDF'}]
+    assert 'catalogo_modelli_openai' not in scenario['config']
+    assert scenario['salvataggi'] == []
+
+
+def test_refresh_locale_non_salvato(client, scenario, monkeypatch):
+    monkeypatch.setattr(strutture_bp, '_fetch_local_models',
+                        lambda url, allowlist=None: ['llama3.2'])
+    scenario['config']['default_ai_local_base_url'] = 'http://localhost:11434'
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione/aggiorna-modelli', data={'provider': 'ollama'})
+    assert r.json['salvato'] is False
+    assert r.json['modelli'] == [{'id': 'llama3.2', 'capacita': 'solo testo'}]
+    assert not [k for k in scenario['config'] if k.startswith('catalogo_modelli_')]
+    assert scenario['salvataggi'] == []
+
+
+def test_badge_capacita_in_risposta(client, scenario, monkeypatch):
+    monkeypatch.setattr(strutture_bp, '_fetch_openai_models',
+                        lambda k: (['gpt-5-mini', 'gpt-3.5-turbo', 'o3'], True))
+    scenario['config']['default_openai_api_key'] = 'o-sys'
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione/aggiorna-modelli', data={'provider': 'openai'})
+    assert {'id': 'gpt-5-mini', 'capacita': 'legge PDF'} in r.json['modelli']
+    assert {'id': 'gpt-3.5-turbo', 'capacita': 'solo testo'} in r.json['modelli']
+    assert {'id': 'o3', 'capacita': 'non verificato'} in r.json['modelli']
+
+
+def test_refresh_globale_negato_all_admin_di_struttura(client, scenario, monkeypatch):
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models',
+                        lambda k: (['gemini-2.5-flash'], True))
+    scenario['config']['default_gemini_api_key'] = 'g-sys'
+    entra(client, 'admin@a.it')
+    r = client.post('/admin/configurazione/aggiorna-modelli', data={'provider': 'gemini'})
+    assert r.status_code == 302
+    assert 'catalogo_modelli_gemini' not in scenario['config']
+
+
+# ---------------------------------------------------------------------------
+# Refresh di struttura: mai salvato
+# ---------------------------------------------------------------------------
+
+def test_refresh_struttura_non_scrive_catalogo(client, scenario, monkeypatch):
+    scenario['config']['catalogo_modelli_gemini'] = {
+        'modelli': ['gemini-vecchio'], 'aggiornato_il': '2026-01-01'}
+    scenario['config']['default_gemini_api_key'] = 'g-sys'
+    passate = []
+
+    def finto(chiave):
+        passate.append(chiave)
+        return ['gemini-2.5-flash', 'gemini-2.5-pro'], True
+
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models', finto)
+    prima = dict(scenario['config']['catalogo_modelli_gemini'])
+    entra(client, 'admin@a.it')
+    r = client.post(f"/strutture/{scenario['a']}/config/aggiorna-modelli",
+                    data={'provider': 'gemini'})
+    assert r.status_code == 200
+    assert r.json['salvato'] is False and r.json['modelli']
+    assert [m['id'] for m in r.json['modelli']] == ['gemini-2.5-flash', 'gemini-2.5-pro']
+    assert scenario['config']['catalogo_modelli_gemini'] == prima
+    assert scenario['salvataggi'] == []
+    # chiave ereditata dalla configurazione di sistema, mai restituita
+    assert passate == ['g-sys']
+    assert b'g-sys' not in r.data
+
+
+def test_refresh_struttura_usa_la_chiave_della_struttura(app, client, scenario, monkeypatch):
+    from models import set_struttura_config
+    with app.app_context():
+        set_struttura_config(scenario['a'], 'openai_api_key', 'o-struttura')
+    scenario['config']['default_openai_api_key'] = 'o-sys'
+    passate = []
+
+    def finto(chiave):
+        passate.append(chiave)
+        return ['gpt-4.1'], True
+
+    monkeypatch.setattr(strutture_bp, '_fetch_openai_models', finto)
+    entra(client, 'admin@a.it')
+    client.post(f"/strutture/{scenario['a']}/config/aggiorna-modelli",
+                data={'provider': 'openai'})
+    assert passate == ['o-struttura']
+
+
+def test_refresh_struttura_altra_struttura_negato(client, scenario, monkeypatch):
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models',
+                        lambda k: pytest.fail('non deve partire nessuna chiamata'))
+    scenario['config']['default_gemini_api_key'] = 'g-sys'
+    entra(client, 'admin@a.it')
+    r = client.post(f"/strutture/{scenario['b']}/config/aggiorna-modelli",
+                    data={'provider': 'gemini'})
+    assert r.status_code == 403
+
+
+def test_refresh_struttura_negato_a_utente(app, client, scenario, monkeypatch):
+    with app.app_context():
+        _utente('utente@a.it', 'utente', scenario['a'])
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models',
+                        lambda k: pytest.fail('non deve partire nessuna chiamata'))
+    entra(client, 'utente@a.it')
+    r = client.post(f"/strutture/{scenario['a']}/config/aggiorna-modelli",
+                    data={'provider': 'gemini'})
+    assert r.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Fetcher: solo modelli di chat, chiave mai nell'URL
+# ---------------------------------------------------------------------------
+
+class _Risposta:
+    def __init__(self, dati):
+        self._dati = dati
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._dati
+
+
+class _ClientFinto:
+    chiamate = []
+    dati = {}
+
+    def __init__(self, *a, **k):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get(self, url, headers=None, params=None):
+        _ClientFinto.chiamate.append({'url': url, 'headers': headers or {},
+                                      'params': params or {}})
+        return _Risposta(_ClientFinto.dati)
+
+
+@pytest.fixture
+def client_finto(monkeypatch):
+    _ClientFinto.chiamate = []
+    _ClientFinto.dati = {}
+    monkeypatch.setattr(strutture_bp.httpx, 'Client', _ClientFinto)
+    return _ClientFinto
+
+
+def test_fetcher_filtrano_non_chat_openai(client_finto):
+    ids = ['text-embedding-3-small', 'tts-1', 'dall-e-3', 'whisper-1', 'gpt-4.1',
+           'gpt-4o-mini-tts', 'gpt-4o-transcribe', 'gpt-4o-audio-preview',
+           'gpt-image-1', 'gpt-4o-realtime-preview', 'gpt-4o-search-preview',
+           'omni-moderation-latest', 'o3-mini', 'o1', 'babbage-002']
+    client_finto.dati = {'data': [{'id': i} for i in ids]}
+    assert strutture_bp._fetch_openai_models('k') == (['gpt-4.1', 'o3-mini', 'o1'], True)
+
+
+def test_fetcher_filtrano_non_chat_gemini(client_finto):
+    def modello(nome, metodi=('generateContent',)):
+        return {'name': f'models/{nome}', 'supportedGenerationMethods': list(metodi)}
+    client_finto.dati = {'models': [
+        modello('embedding-001', ('embedContent',)),
+        modello('gemini-embedding-exp'),
+        modello('imagen-3.0-generate-002'),
+        modello('aqa'),
+        modello('gemini-2.5-flash-preview-tts'),
+        modello('gemini-2.5-flash'),
+        modello('gemini-2.5-pro'),
+    ]}
+    assert strutture_bp._fetch_gemini_models('AIza-segreta') == \
+        (['gemini-2.5-flash', 'gemini-2.5-pro'], True)
+    chiamata = client_finto.chiamate[0]
+    assert chiamata['headers'].get('x-goog-api-key') == 'AIza-segreta'
+    assert 'AIza-segreta' not in chiamata['url']
+    assert 'key' not in chiamata['params']
+
+
+def test_fetcher_anthropic_da_api(client_finto):
+    client_finto.dati = {'data': [{'id': 'claude-sonnet-5-5'}, {'id': 'claude-haiku-5-5'}]}
+    assert strutture_bp._fetch_anthropic_models('k') == \
+        (['claude-sonnet-5-5', 'claude-haiku-5-5'], True)
+
+
+def test_fetcher_errore_di_rete_restituisce_riserva(monkeypatch):
+    class Guasto(_ClientFinto):
+        def get(self, *a, **k):
+            raise strutture_bp.httpx.ConnectError('giu')
+    monkeypatch.setattr(strutture_bp.httpx, 'Client', Guasto)
+    for fetcher in (strutture_bp._fetch_anthropic_models, strutture_bp._fetch_gemini_models,
+                    strutture_bp._fetch_openai_models):
+        ids, da_api = fetcher('k')
+        assert ids and da_api is False
+
+
+def test_fetcher_risposta_vuota_restituisce_riserva(client_finto):
+    client_finto.dati = {'data': [{'id': 'whisper-1'}]}
+    ids, da_api = strutture_bp._fetch_openai_models('k')
+    assert ids and da_api is False
+
+
+# ---------------------------------------------------------------------------
+# leggi_catalogo
+# ---------------------------------------------------------------------------
+
+def test_leggi_catalogo():
+    from ai_service import leggi_catalogo
+    config = {'catalogo_modelli_gemini': {'modelli': ['gemini-2.5-pro'], 'aggiornato_il': '2026-12-01'},
+              'catalogo_modelli_openai': 'rotto'}
+    assert leggi_catalogo(config, 'gemini') == {'modelli': ['gemini-2.5-pro'],
+                                                'aggiornato_il': '2026-12-01'}
+    assert leggi_catalogo(config, 'openai') == {'modelli': [], 'aggiornato_il': None}
+    assert leggi_catalogo(config, 'anthropic') == {'modelli': [], 'aggiornato_il': None}
+    assert leggi_catalogo(config, 'ollama') == {'modelli': [], 'aggiornato_il': None}
+
+
+def test_chiavi_catalogo_salvabili():
+    for provider in ('anthropic', 'gemini', 'openai'):
+        assert f'catalogo_modelli_{provider}' in modulo_app.LOCAL_CONFIG_KEYS
+
+
+# ---------------------------------------------------------------------------
+# Pagine
+# ---------------------------------------------------------------------------
+
+def test_aiuto_chiave_configurata(client, scenario):
+    scenario['config']['default_anthropic_api_key'] = 'sk-ant-sys'
+    entra(client, 'super@x.it')
+    testo = client.get('/admin/configurazione').get_data(as_text=True)
+    assert 'Già configurata: lascia vuoto per mantenerla' in testo
+    assert 'sk-ant-sys' not in testo
+
+
+def test_aiuto_chiave_assente(client, scenario):
+    for k in ('default_anthropic_api_key', 'default_gemini_api_key', 'default_openai_api_key',
+              'anthropic_api_key', 'gemini_api_key', 'openai_api_key'):
+        scenario['config'].pop(k, None)
+    entra(client, 'super@x.it')
+    testo = client.get('/admin/configurazione').get_data(as_text=True)
+    assert 'Già configurata: lascia vuoto per mantenerla' not in testo
+
+
+def test_modello_corrente_fuori_catalogo_resta_nel_menu(client, scenario):
+    """Ruling T2/T7: le installazioni esistenti hanno modelli che il catalogo
+    potrebbe non elencare; il menu non deve perderli."""
+    scenario['config']['default_ai_provider'] = 'anthropic'
+    scenario['config']['default_ai_import_model'] = 'claude-sonnet-4-6'
+    scenario['config']['catalogo_modelli_anthropic'] = {
+        'modelli': ['claude-sonnet-5-5'], 'aggiornato_il': '2026-12-01'}
+    entra(client, 'super@x.it')
+    testo = client.get('/admin/configurazione').get_data(as_text=True)
+    assert 'value="claude-sonnet-4-6" selected' in testo
+    assert 'value="claude-sonnet-5-5"' in testo
+
+
+def test_cambio_modello_senza_test(client, scenario):
+    scenario['config']['default_ai_provider'] = 'gemini'
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione', data={
+        'app_name': 'MedInventory', 'organization': 'X',
+        'default_ai_provider': 'gemini',
+        'default_ai_import_model': 'gemini-2.5-pro',
+        'default_ai_email_model': 'gemini-2.5-flash',
+    })
+    assert r.status_code == 302
+    assert modulo_app.load_config()['default_ai_import_model'] == 'gemini-2.5-pro'
+    assert modulo_app.load_config()['default_ai_email_model'] == 'gemini-2.5-flash'
+
+
+def test_config_struttura_menu_dal_catalogo(client, scenario):
+    scenario['config']['default_ai_provider'] = 'gemini'
+    scenario['config']['default_ai_import_model'] = 'gemini-2.5-flash'
+    scenario['config']['catalogo_modelli_gemini'] = {
+        'modelli': ['gemini-2.5-flash', 'gemini-2.5-pro'], 'aggiornato_il': '2026-12-01'}
+    entra(client, 'admin@a.it')
+    testo = client.get(f"/strutture/{scenario['a']}/config").get_data(as_text=True)
+    assert 'value="gemini-2.5-pro"' in testo
+    assert 'Aggiornato il' in testo
+
+
+def test_config_struttura_salva_il_modello_senza_test(app, client, scenario, monkeypatch):
+    from models import get_struttura_config_all
+    for nome in ('_fetch_anthropic_models', '_fetch_gemini_models', '_fetch_openai_models'):
+        monkeypatch.setattr(strutture_bp, nome,
+                            lambda k: pytest.fail('salvare il modello non e\' un test'))
+    scenario['config']['default_ai_provider'] = 'gemini'
+    entra(client, 'admin@a.it')
+    r = client.post(f"/strutture/{scenario['a']}/config", data={
+        'azione': 'modelli', 'ai_provider': 'gemini',
+        'ai_import_model': 'gemini-2.5-pro', 'ai_email_model': ''})
+    assert r.status_code == 302
+    with app.app_context():
+        cfg = get_struttura_config_all(scenario['a'])
+    assert cfg.get('ai_import_model') == 'gemini-2.5-pro'
+    assert not cfg.get('ai_email_model')
+    # provider uguale a quello ereditato: nessun override che lo congeli
+    assert not cfg.get('ai_provider')
+
+
+def test_config_struttura_modello_negato_su_altra_struttura(app, client, scenario):
+    from models import get_struttura_config_all
+    entra(client, 'admin@a.it')
+    client.post(f"/strutture/{scenario['b']}/config", data={
+        'azione': 'modelli', 'ai_import_model': 'gemini-2.5-pro'})
+    with app.app_context():
+        assert not get_struttura_config_all(scenario['b']).get('ai_import_model')

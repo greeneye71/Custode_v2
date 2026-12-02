@@ -25,6 +25,10 @@
   "default_gemini_api_key": "",
   "default_openai_api_key": "",
 
+  "catalogo_modelli_anthropic": {},
+  "catalogo_modelli_gemini": {},
+  "catalogo_modelli_openai": {},
+
   "default_ai_local_base_url": "",
   "default_ai_local_model": "",
   "ai_local_url_allowlist": [],

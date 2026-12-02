@@ -2,6 +2,9 @@
 {% block title %}Configurazione — {{ struttura.nome }} - {{ app_name }}{% endblock %}
 
 {% block content %}
+{% from 'partials/modelli_ia.html' import select_modello, data_catalogo, script_modelli %}
+{% set provider_corrente = cfg_ai.get('ai_provider') or 'anthropic' %}
+{% set catalogo_corrente = cataloghi.get(provider_corrente, {'modelli': [], 'aggiornato_il': None}) %}
 <div class="page-header d-flex justify-content-between align-items-center">
   <h2>
     <i class="bi bi-gear me-2"></i>Configurazione — {{ struttura.nome }}
@@ -42,7 +45,8 @@
 
           <div class="col-md-4">
             <label class="form-label">Provider AI</label>
-            <select class="form-select" id="struttura_ai_provider" onchange="toggleStrutturaAIFields()">
+            <select class="form-select" id="struttura_ai_provider" name="ai_provider"
+                    form="formModelliStruttura" onchange="cambioProviderStruttura()">
               {% for prov_id, prov_label in ai_providers %}
               <option value="{{ prov_id }}"
                       {% if cfg_ai.get('ai_provider') == prov_id %}selected{% endif %}>
@@ -59,18 +63,33 @@
             <label class="form-label">Anthropic API Key</label>
             <input type="password" class="form-control" id="ai_api_key"
                    placeholder="{% if cfg.get('anthropic_api_key') %}Configurata — lascia vuoto per non modificare{% elif cfg_ai.get('anthropic_api_key') %}Dalla configurazione di sistema — lascia vuoto per continuare a usarla{% else %}sk-ant-api...{% endif %}">
+            {% if cfg.get('anthropic_api_key') %}
+            <div class="form-text">Già configurata: lascia vuoto per mantenerla</div>
+            {% elif cfg_ai.get('anthropic_api_key') %}
+            <div class="form-text">Già configurata nella configurazione di sistema: lascia vuoto per mantenerla</div>
+            {% endif %}
           </div>
 
           <div class="col-md-8" id="struttura_gemini_key" style="display:none;">
             <label class="form-label">Google Gemini API Key</label>
             <input type="password" class="form-control" id="ai_gemini_key"
                    placeholder="{% if cfg.get('gemini_api_key') %}Configurata — lascia vuoto per non modificare{% elif cfg_ai.get('gemini_api_key') %}Dalla configurazione di sistema — lascia vuoto per continuare a usarla{% else %}AIza...{% endif %}">
+            {% if cfg.get('gemini_api_key') %}
+            <div class="form-text">Già configurata: lascia vuoto per mantenerla</div>
+            {% elif cfg_ai.get('gemini_api_key') %}
+            <div class="form-text">Già configurata nella configurazione di sistema: lascia vuoto per mantenerla</div>
+            {% endif %}
           </div>
 
           <div class="col-md-8" id="struttura_openai_key" style="display:none;">
             <label class="form-label">OpenAI API Key</label>
             <input type="password" class="form-control" id="ai_openai_key"
                    placeholder="{% if cfg.get('openai_api_key') %}Configurata — lascia vuoto per non modificare{% elif cfg_ai.get('openai_api_key') %}Dalla configurazione di sistema — lascia vuoto per continuare a usarla{% else %}sk-...{% endif %}">
+            {% if cfg.get('openai_api_key') %}
+            <div class="form-text">Già configurata: lascia vuoto per mantenerla</div>
+            {% elif cfg_ai.get('openai_api_key') %}
+            <div class="form-text">Già configurata nella configurazione di sistema: lascia vuoto per mantenerla</div>
+            {% endif %}
           </div>
 
           {# Il valore ereditato sta nel placeholder e non nel value: cosi' chi
@@ -97,29 +116,21 @@
           </div>
 
           <div class="col-md-6">
-            <label class="form-label">Modello Import Inventario</label>
-            <select class="form-select" id="ai_import_model">
-              {% if 'ai_import_model' in cfg_ai_ereditate and cfg_ai.get('ai_import_model') %}
-              <option value="" selected>{{ cfg_ai.get('ai_import_model') }} — dalla configurazione di sistema</option>
-              {% elif cfg.get('ai_import_model') %}
-              <option value="{{ cfg.get('ai_import_model') }}" selected>{{ cfg.get('ai_import_model') }}</option>
-              {% else %}
-              <option value="">— esegui il test per vedere i modelli disponibili —</option>
-              {% endif %}
-            </select>
+            {{ select_modello('ai_import_model', 'ai_import_model', 'Modello Import Inventario',
+                              cfg.get('ai_import_model'), provider_corrente, catalogo_corrente,
+                              capacita_modello, form_id='formModelliStruttura',
+                              ereditato=cfg_ai.get('ai_import_model') if 'ai_import_model' in cfg_ai_ereditate else None) }}
           </div>
 
           <div class="col-md-6">
-            <label class="form-label">Modello Email e Verifiche</label>
-            <select class="form-select" id="ai_email_model">
-              {% if 'ai_email_model' in cfg_ai_ereditate and cfg_ai.get('ai_email_model') %}
-              <option value="" selected>{{ cfg_ai.get('ai_email_model') }} — dalla configurazione di sistema</option>
-              {% elif cfg.get('ai_email_model') %}
-              <option value="{{ cfg.get('ai_email_model') }}" selected>{{ cfg.get('ai_email_model') }}</option>
-              {% else %}
-              <option value="">— esegui il test per vedere i modelli disponibili —</option>
-              {% endif %}
-            </select>
+            {{ select_modello('ai_email_model', 'ai_email_model', 'Modello Email e Verifiche',
+                              cfg.get('ai_email_model'), provider_corrente, catalogo_corrente,
+                              capacita_modello, form_id='formModelliStruttura',
+                              ereditato=cfg_ai.get('ai_email_model') if 'ai_email_model' in cfg_ai_ereditate else None) }}
+          </div>
+
+          <div class="col-12" id="struttura_catalogo_wrap">
+            {{ data_catalogo('struttura_catalogo_data', catalogo_corrente) }}
           </div>
 
           <div class="col-12" id="ai_test_result" style="display:none;"></div>
@@ -130,6 +141,24 @@
               <i class="bi bi-lightning-charge me-1" id="ai_btn_icon"></i>
               Test &amp; Salva configurazione AI
             </button>
+            <button type="button" class="btn btn-outline-secondary" onclick="aggiornaElencoStruttura()"
+                    id="btn_aggiorna_elenco">
+              <i class="bi bi-arrow-clockwise me-1"></i>Aggiorna elenco
+            </button>
+            <button type="submit" class="btn btn-outline-primary" form="formModelliStruttura">
+              <i class="bi bi-check-lg me-1"></i>Salva modelli
+            </button>
+            <div class="form-text">
+              "Aggiorna elenco" legge i modelli dal provider con la chiave gia' configurata
+              se il campo e' vuoto, e non salva nulla. "Salva modelli" salva provider e
+              modelli senza provare la connessione.
+            </div>
+            {# Form vuoto: provider e modelli vi appartengono con l'attributo form=. #}
+            <form method="POST" id="formModelliStruttura"
+                  action="{{ url_for('strutture.config', struttura_id=struttura.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="azione" value="modelli">
+            </form>
           </div>
 
         </div>
@@ -264,8 +293,43 @@
 
 </div>
 
+{{ script_modelli() }}
 <script>
 var _testAiUrl = "{{ url_for('strutture.test_ai_config', struttura_id=struttura.id) }}";
+var _aggiornaUrl = "{{ url_for('strutture.aggiorna_modelli_struttura', struttura_id=struttura.id) }}";
+var CATALOGHI = {{ cataloghi | tojson }};
+var _campiChiave = {anthropic: 'ai_api_key', gemini: 'ai_gemini_key', openai: 'ai_openai_key'};
+
+function cambioProviderStruttura() {
+    toggleStrutturaAIFields();
+    var p = document.getElementById('struttura_ai_provider').value;
+    var catalogo = CATALOGHI[p] || {modelli: [], aggiornato_il: null};
+    riempiMenuModello(document.getElementById('ai_import_model'), catalogo.modelli);
+    riempiMenuModello(document.getElementById('ai_email_model'), catalogo.modelli);
+    document.getElementById('struttura_catalogo_data').textContent = CATALOGHI[p] ? testoAggiornato(catalogo) : '';
+}
+
+function aggiornaElencoStruttura() {
+    var p = document.getElementById('struttura_ai_provider').value;
+    var campo = document.getElementById(_campiChiave[p] || '');
+    var payload = {
+        provider: p,
+        api_key: campo ? campo.value : '',
+        local_base_url: (document.getElementById('ai_local_base_url') || {}).value || ''
+    };
+    chiediElencoModelli(_aggiornaUrl, payload, document.getElementById('btn_aggiorna_elenco'),
+        function (esito) {
+            var div = document.getElementById('ai_test_result');
+            div.style.display = '';
+            mostraEsitoAi(div, !!esito.ok, esito.message || '');
+            if (!esito.ok) return;
+            riempiMenuModello(document.getElementById('ai_import_model'), esito.modelli);
+            riempiMenuModello(document.getElementById('ai_email_model'), esito.modelli);
+            // Il catalogo e' di sistema: qui l'elenco e' solo per questa pagina.
+            document.getElementById('struttura_catalogo_data').textContent =
+                'Elenco letto ora dal provider (non salvato nel catalogo di sistema)';
+        });
+}
 
 function toggleStrutturaAIFields() {
     var provider = document.getElementById('struttura_ai_provider').value;
@@ -323,8 +387,8 @@ function testSalvaAI() {
         if (result.ok) {
             mostraEsitoAi(div, true, result.message);
             if (result.models && result.models.length > 0) {
-                populateModelSelect('ai_import_model', result.models, payload.ai_import_model);
-                populateModelSelect('ai_email_model',  result.models, payload.ai_email_model);
+                riempiMenuModello(document.getElementById('ai_import_model'), result.modelli, payload.ai_import_model);
+                riempiMenuModello(document.getElementById('ai_email_model'),  result.modelli, payload.ai_email_model);
             }
         } else {
             mostraEsitoAi(div, false, result.message);
@@ -356,35 +420,10 @@ function mostraEsitoAi(div, ok, messaggio) {
     div.appendChild(riquadro);
 }
 
-function populateModelSelect(selectId, models, currentValue) {
-    var select = document.getElementById(selectId);
-    var prev = currentValue || select.value;
-    select.innerHTML = '';
-    if (!prev) {
-        var placeholder = document.createElement('option');
-        placeholder.value = '';
-        placeholder.textContent = '— seleziona modello —';
-        select.appendChild(placeholder);
-    }
-    models.forEach(function(m) {
-        var opt = document.createElement('option');
-        opt.value = m;
-        opt.textContent = m;
-        if (m === prev) opt.selected = true;
-        select.appendChild(opt);
-    });
-    if (prev && !models.includes(prev)) {
-        var custom = document.createElement('option');
-        custom.value = prev;
-        custom.textContent = prev + ' (personalizzato)';
-        custom.selected = true;
-        select.insertBefore(custom, select.firstChild);
-    }
-    if (!select.value && models.length > 0) {
-        select.value = models[0];
-    }
-}
-
-document.addEventListener('DOMContentLoaded', toggleStrutturaAIFields);
+document.addEventListener('DOMContentLoaded', function () {
+    toggleStrutturaAIFields();
+    aggiornaBadgeModello(document.getElementById('ai_import_model'));
+    aggiornaBadgeModello(document.getElementById('ai_email_model'));
+});
 </script>
 {% endblock %}

@@ -533,6 +533,47 @@ def capacita_pdf(cfg_ia, *modelli):
     return LEGGE_PDF, None
 
 
+# --- catalogo dei modelli ----------------------------------------------------
+#
+# L'elenco dei modelli che il provider ha restituito l'ultima volta, salvato
+# nella configurazione di sistema (`catalogo_modelli_<provider>`, solo provider
+# cloud) da "Aggiorna elenco" del superadmin. Serve a riempire i menu delle
+# pagine di configurazione senza interrogare il provider a ogni apertura. E'
+# politica di sistema come l'allowlist: si legge solo dalla config globale.
+
+def chiave_catalogo(provider):
+    return f'catalogo_modelli_{provider}'
+
+
+def leggi_catalogo(config, provider):
+    """{'modelli': [id, ...], 'aggiornato_il': 'YYYY-MM-DD' | None}. Vuoto per
+    i provider locali e per un valore assente o malformato."""
+    vuoto = {'modelli': [], 'aggiornato_il': None}
+    if provider not in _PROVIDER_CLOUD:
+        return vuoto
+    valore = (config or {}).get(chiave_catalogo(provider))
+    if not isinstance(valore, dict) or not isinstance(valore.get('modelli'), list):
+        return vuoto
+    modelli = [m for m in valore['modelli'] if isinstance(m, str) and m]
+    data = valore.get('aggiornato_il')
+    return {'modelli': modelli, 'aggiornato_il': data if isinstance(data, str) and data else None}
+
+
+def modelli_con_capacita(provider, modelli):
+    return [{'id': m, 'capacita': capacita_modello(provider, m)} for m in modelli]
+
+
+def cataloghi_per_pagina(config):
+    """Per ogni provider cloud il catalogo salvato con le capacita', come lo
+    usano i menu delle pagine di configurazione."""
+    pagina = {}
+    for provider in _PROVIDER_CLOUD:
+        catalogo = leggi_catalogo(config, provider)
+        pagina[provider] = {'modelli': modelli_con_capacita(provider, catalogo['modelli']),
+                            'aggiornato_il': catalogo['aggiornato_il']}
+    return pagina
+
+
 def _claude_ragiona_di_default(modello):
     """Claude 5.x (e Fable/Mythos) pensano anche senza `thinking` nella
     richiesta; i 4.x no, e Haiku 4.5 rifiuta `effort`."""
