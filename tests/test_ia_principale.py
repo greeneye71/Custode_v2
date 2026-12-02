@@ -184,9 +184,35 @@ def test_modello_della_famiglia_giusta_passa(app, dati):
     cfg['default_ai_import_model'] = 'gemini-2.5-pro'
     with app.app_context():
         cfg_ia = get_ai_config(struttura_id=dati['s'], config=cfg)
-    assert check_ai_configured(cfg_ia=cfg_ia, uso='import') == (True, None)
-    # l'email ha ancora il default claude-*: rifiutata
+    # Round 2 (R1): l'import classifica con model_email, che e' ancora il
+    # default claude-*: rifiutati sia l'import sia l'email.
+    ok, msg = check_ai_configured(cfg_ia=cfg_ia, uso='import')
+    assert ok is False and 'claude-haiku-5-5' in msg
     assert check_ai_configured(cfg_ia=cfg_ia, uso='email')[0] is False
+    cfg['default_ai_email_model'] = 'gemini-2.5-flash'
+    with app.app_context():
+        cfg_ia = get_ai_config(struttura_id=dati['s'], config=cfg)
+    assert check_ai_configured(cfg_ia=cfg_ia, uso='import') == (True, None)
+    assert check_ai_configured(cfg_ia=cfg_ia, uso='email') == (True, None)
+
+
+def test_import_gemini_con_solo_modello_import_rifiutato(client, app, dati, monkeypatch):
+    """R1: con il solo modello di import scelto la classificazione andrebbe a
+    Gemini con claude-haiku: rifiuto leggibile, nessuna chiamata al provider."""
+    import ai_service
+    import import_bp
+    partiti, chiamate = [], []
+    monkeypatch.setattr(import_bp, '_run_import_async', lambda *a, **k: partiti.append(a))
+    monkeypatch.setattr(ai_service, '_chiama_ia', lambda *a, **k: chiamate.append(a))
+    cfg = _gemini_senza_modelli(app)
+    cfg['default_ai_import_model'] = 'gemini-2.5-pro'
+    entra(client, 'admin@a.it')
+    r = client.post('/import/analizza', data={
+        'file': (io.BytesIO(b'colonna1,colonna2\nabc,def\n'), 'test.csv'),
+        'divisione_id': str(dati['d']),
+    }, content_type='multipart/form-data', follow_redirects=True)
+    assert 'modello non configurato per gemini' in r.get_data(as_text=True).lower()
+    assert partiti == [] and chiamate == []
 
 
 def test_import_rifiutato_con_modello_di_altro_provider(client, app, dati, monkeypatch):

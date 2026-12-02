@@ -659,3 +659,94 @@ def test_menu_struttura_con_override_offre_il_valore_di_sistema(app, client, sce
     client.post(f"/strutture/{scenario['a']}/config", data={
         'azione': 'modelli', 'ai_provider': 'gemini', 'ai_import_model': ''})
     assert 'ai_import_model' not in _righe_ai(app, scenario['a'])
+
+
+# ---------------------------------------------------------------------------
+# Round 2
+# ---------------------------------------------------------------------------
+
+def test_test_ai_struttura_rifiuta_modello_di_altro_provider(app, client, scenario, monkeypatch):
+    """R2: "Test & Salva" della struttura non salva un modello di un'altra
+    famiglia: 400 prima di scrivere qualunque riga."""
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models',
+                        lambda k: pytest.fail('il test non deve partire'))
+    scenario['config']['default_ai_provider'] = 'anthropic'
+    entra(client, 'admin@a.it')
+    r = client.post(f"/strutture/{scenario['a']}/config/test-ai", json={
+        'provider': 'gemini', 'ai_import_model': 'claude-sonnet-5-5',
+        'gemini_api_key': 'g-struttura'})
+    assert r.status_code == 400
+    assert r.json['ok'] is False and 'non è un modello' in r.json['message']
+    assert b'g-struttura' not in r.data
+    from models import get_struttura_config_all
+    with app.app_context():
+        assert get_struttura_config_all(scenario['a']) == {}
+
+
+def test_test_ai_globale_aggiorna_la_config_in_memoria(app, client, scenario,
+                                                       disco_separato, monkeypatch):
+    """R3: provider, modelli e chiavi salvati da "Test & Salva" globale
+    arrivano subito ad APP_CONFIG."""
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models',
+                        lambda k: (['gemini-2.5-pro'], True))
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione/test-ai', json={
+        'provider': 'gemini', 'ai_import_model': 'gemini-2.5-pro',
+        'ai_email_model': 'gemini-2.5-flash', 'gemini_api_key': 'g-nuova'})
+    assert r.json['ok'] is True
+    vivo = app.config['APP_CONFIG']
+    assert vivo['default_ai_provider'] == 'gemini'
+    assert vivo['default_ai_import_model'] == 'gemini-2.5-pro'
+    assert vivo['default_ai_email_model'] == 'gemini-2.5-flash'
+    assert vivo['default_gemini_api_key'] == 'g-nuova'
+    assert b'g-nuova' not in r.data
+
+
+def test_test_ai_globale_rifiuta_modello_di_altro_provider(app, client, scenario,
+                                                           disco_separato, monkeypatch):
+    monkeypatch.setattr(strutture_bp, '_fetch_gemini_models',
+                        lambda k: pytest.fail('il test non deve partire'))
+    prima_disco = copy.deepcopy(disco_separato)
+    prima_vivo = copy.deepcopy(app.config['APP_CONFIG'])
+    entra(client, 'super@x.it')
+    r = client.post('/admin/configurazione/test-ai', json={
+        'provider': 'gemini', 'ai_import_model': 'gemini-2.5-pro',
+        'ai_email_model': 'claude-haiku-5-5', 'gemini_api_key': 'g-nuova'})
+    assert r.status_code == 400
+    assert r.json['ok'] is False and 'non è un modello' in r.json['message']
+    assert disco_separato == prima_disco
+    assert app.config['APP_CONFIG'] == prima_vivo
+
+
+def test_pagina_struttura_riceve_solo_provider_e_modelli_di_sistema(app, client, scenario):
+    """R4: il contesto della pagina di struttura non porta le chiavi API di
+    sistema, nemmeno in una variabile che il template non stampa."""
+    from flask import template_rendered
+    scenario['config']['default_anthropic_api_key'] = 'sk-ant-sistema'
+    contesti = []
+
+    def registra(sender, template, context, **extra):
+        if template.name == 'strutture/config.html':
+            contesti.append(context)
+    template_rendered.connect(registra, app)
+    try:
+        entra(client, 'admin@a.it')
+        client.get(f"/strutture/{scenario['a']}/config")
+    finally:
+        template_rendered.disconnect(registra, app)
+    assert set(contesti[0]['cfg_ai_sistema']) == {'ai_provider', 'ai_import_model',
+                                                  'ai_email_model'}
+
+
+def test_override_uguale_al_solo_default_di_programma_resta(app, client, scenario):
+    """R5: senza un valore di sistema impostato, il default di programma non
+    e' "il globale": l'override che gli coincide resta scritto."""
+    for k in ('default_ai_provider', 'ai_provider',
+              'default_ai_import_model', 'ai_import_model'):
+        scenario['config'].pop(k, None)
+    entra(client, 'admin@a.it')
+    client.post(f"/strutture/{scenario['a']}/config", data={
+        'azione': 'modelli', 'ai_provider': 'anthropic',
+        'ai_import_model': 'claude-sonnet-5-5'})
+    assert _righe_ai(app, scenario['a']) == {'ai_provider': 'anthropic',
+                                             'ai_import_model': 'claude-sonnet-5-5'}

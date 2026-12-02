@@ -864,6 +864,15 @@ def test_default_ai():
     if provider not in valid_providers:
         return jsonify({'ok': False, 'message': f'Provider non valido: {provider}', 'models': []}), 400
 
+    # Un modello di un'altra famiglia non si salva: si rifiuta prima di
+    # scrivere qualunque cosa.
+    for payload_field in ('ai_import_model', 'ai_email_model'):
+        modello = (data.get(payload_field) or '').strip()
+        if not ai_chiavi.modello_compatibile(provider, modello):
+            return jsonify({'ok': False, 'models': [],
+                            'message': ai_chiavi.messaggio_modello_incompatibile(
+                                provider, modello)}), 400
+
     config = load_config()
 
     # Salva provider
@@ -909,6 +918,12 @@ def test_default_ai():
             config[cfg_key] = val
 
     save_config(config)
+    # Tutto cio' che questa rotta scrive deve arrivare subito al runtime.
+    _aggiorna_config_in_memoria(config, (
+        'default_ai_provider', 'default_ai_import_model', 'default_ai_email_model',
+        'default_ai_local_model', 'default_ai_local_base_url',
+        'default_anthropic_api_key', 'default_gemini_api_key', 'default_openai_api_key',
+    ))
 
     # Recupera i valori attivi (appena salvati, gia' presenti, o ereditati da una
     # chiave legacy senza prefisso): si prova esattamente quello che userebbe il

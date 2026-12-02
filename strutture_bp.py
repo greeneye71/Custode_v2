@@ -882,7 +882,12 @@ def config(struttura_id):
                            cfg_ai_ereditate=cfg_ai_ereditate,
                            # Valori di sistema, per offrire sempre l'opzione
                            # "dalla configurazione di sistema" nei menu modello.
-                           cfg_ai_sistema=ai_chiavi.config_ai_globale(config_globale),
+                           # Solo provider e modelli: le chiavi API di sistema
+                           # non entrano nel contesto di una pagina di struttura.
+                           cfg_ai_sistema={
+                               chiave: ai_chiavi.valore_globale(config_globale, chiave)
+                               for chiave in ('ai_provider', 'ai_import_model',
+                                              'ai_email_model')},
                            is_admin_only=is_admin_only,
                            ai_providers=AI_PROVIDERS,
                            cataloghi=cataloghi_per_pagina(config_globale),
@@ -892,8 +897,12 @@ def config(struttura_id):
 def _salva_override_ai(struttura_id, chiave, valore, config):
     """Scrive l'override AI della struttura solo se serve: un valore vuoto o
     uguale a quello di sistema cancella la riga, cosi' la struttura resta
-    agganciata al default e ne segue i cambiamenti invece di congelarlo."""
-    if not valore or valore == ai_chiavi.valore_globale(config, chiave):
+    agganciata al default e ne segue i cambiamenti invece di congelarlo.
+    Conta solo un valore di sistema impostato davvero (`default_*` o chiave
+    legacy): il default di programma non e' una scelta di nessuno, e un
+    override che gli coincide resta."""
+    globale, origine = ai_chiavi.risolvi_con_origine(chiave, None, config)
+    if not valore or (origine != 'default' and valore == globale):
         execute("DELETE FROM strutture_config WHERE struttura_id=? AND chiave=?",
                 (struttura_id, chiave))
     else:
@@ -1011,6 +1020,15 @@ def test_ai_config(struttura_id):
         'ai_local_base_url': base_url_richiesto,
         'ai_local_model':    (data.get('local_model') or '').strip(),
     }
+    # Un modello di un'altra famiglia non si salva: il test di connessione non
+    # lo usa, quindi passerebbe lo stesso e l'errore arriverebbe all'import.
+    for chiave in ('ai_import_model', 'ai_email_model'):
+        modello = fields_to_save[chiave]
+        if not ai_chiavi.modello_compatibile(provider, modello):
+            return jsonify({'ok': False, 'models': [],
+                            'message': ai_chiavi.messaggio_modello_incompatibile(
+                                provider, modello)}), 400
+
     # Provider e modelli uguali a quelli di sistema non diventano override
     # (_salva_override_ai); l'URL locale e' la credenziale che decide chi
     # paga, e una struttura che lo scrive lo fa suo anche se coincide.

@@ -781,18 +781,21 @@ MESSAGGIO_PRINCIPALE_NON_CONSENTITO = 'IA non configurata per questa struttura'
 
 
 def _errore_modello(ai_cfg, uso):
-    """Messaggio se il modello di `uso` ('import' o 'email') non e' della
-    famiglia del provider cloud. Succede soprattutto quando nessuno l'ha
+    """Messaggio se un modello usato da `uso` ('import' o 'email') non e'
+    della famiglia del provider cloud. Succede soprattutto quando nessuno l'ha
     scelto: DEFAULT_AI propone claude-*, e Gemini o OpenAI lo rifiuterebbero
-    a ogni chiamata."""
+    a ogni chiamata. L'import usa entrambi i modelli: classifica con
+    model_email e analizza con model_import."""
     if uso is None:
         return None
     provider = ai_cfg.get('provider')
-    modello = ai_cfg.get('model_import' if uso == 'import' else 'model_email')
-    if modello_compatibile(provider, modello):
-        return None
-    return (f'Modello non configurato per {provider}: {modello} non è un modello '
-            f'{provider}. Sceglilo nella configurazione IA.')
+    chiavi = ('model_import', 'model_email') if uso == 'import' else ('model_email',)
+    for chiave in chiavi:
+        modello = ai_cfg.get(chiave)
+        if not modello_compatibile(provider, modello):
+            return (f'Modello non configurato per {provider}: {modello} non è un '
+                    f'modello {provider}. Sceglilo nella configurazione IA.')
+    return None
 
 
 def check_ai_configured(config=None, struttura_id=None, cfg_ia=None, uso=None):
