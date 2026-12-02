@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Uso IA - {{ app_name }}{% endblock %}
+
+{% block content %}
+<div class="mb-4">
+    <h2 class="mb-1"><i class="bi bi-cpu me-2"></i>Uso IA</h2>
+    <p class="text-muted mb-0">Analisi svolte con il provider principale del sistema. Un trattino indica che il provider non ha riportato i token.</p>
+</div>
+
+<div class="card mb-4">
+    <div class="card-body">
+        <form method="GET" action="{{ url_for('admin.uso_ia') }}"
+              hx-get="{{ url_for('admin.uso_ia', partial=1) }}" hx-target="#uso-ia-risultati"
+              hx-trigger="change, submit">
+            <div class="row g-2 align-items-end">
+                {% if superadmin %}
+                <div class="col-md-4">
+                    <label class="form-label small">Struttura</label>
+                    <select class="form-select" name="struttura_id">
+                        <option value="">Tutte</option>
+                        {% for s in strutture %}
+                        <option value="{{ s.id }}" {% if filtri.struttura_id == s.id %}selected{% endif %}>{{ s.nome }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                {% endif %}
+                <div class="col-md-3">
+                    <label class="form-label small">Mese</label>
+                    <input type="month" class="form-control" name="mese" value="{{ filtri.mese }}">
+                </div>
+                <div class="col-md-3 d-flex gap-2">
+                    <button type="submit" class="btn btn-primary flex-grow-1"><i class="bi bi-search me-1"></i> Filtra</button>
+                    <a href="{{ url_for('admin.uso_ia') }}" class="btn btn-outline-secondary"><i class="bi bi-x-lg"></i></a>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div id="uso-ia-risultati">
+    {% include "partials/uso_ia_tabella.html" %}
+</div>
+{% endblock %}

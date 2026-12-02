@@ -358,6 +358,12 @@
                             <i class="bi bi-journal-text"></i> Log Attivit&agrave;
                         </a>
                     </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'admin.uso_ia' %}active{% endif %}"
+                           href="{{ url_for('admin.uso_ia') }}">
+                            <i class="bi bi-cpu"></i> Uso IA
+                        </a>
+                    </li>
                     {% endif %}
                     {% endif %}
                 </ul>

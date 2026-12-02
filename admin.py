@@ -6,6 +6,7 @@ All routes require admin role.
 
 import json
 import os
+import re
 from datetime import datetime, timedelta
 
 from flask import (
@@ -19,7 +20,8 @@ import archivio_recupero
 
 from auth import (admin_required, superadmin_required,
                   tecnico_o_admin_required, operazione_globale_required)
-from models import query_one, query_all, execute, log_attivita, get_db
+from models import (query_one, query_all, execute, log_attivita, get_db,
+                    formatta_token)
 from ai_service import AI_PROVIDERS, AI_PROVIDER_DEFAULTS
 from sicurezza_url import valida_url_ai_locale
 import manutenzione_globale
@@ -1435,6 +1437,87 @@ def reset_parziale():
     except Exception as e:
         flash(f'Errore durante il reset parziale: {str(e)}', 'danger')
         return redirect(url_for('admin.configurazione'))
+
+
+# ============================================================================
+# USO IA PRINCIPALE
+# ============================================================================
+
+@admin_bp.app_template_filter('token')
+def _filtro_token(n):
+    return formatta_token(n)
+
+
+@admin_bp.route('/uso-ia')
+@operazione_globale_required
+def uso_ia():
+    """Registro d'uso del provider IA principale (pagato dal deployment).
+
+    Riservato a chi ha il potere globale: superadmin, oppure l'admin in
+    un'installazione a struttura singola (decoratore). Chi non e' superadmin
+    vede comunque solo la propria struttura.
+    """
+    per_pagina = 50
+    pagina = max(request.args.get('pagina', 1, type=int) or 1, 1)
+    mese = request.args.get('mese', '').strip()
+    if not re.fullmatch(r'\d{4}-\d{2}', mese):
+        mese = ''
+    struttura_id = request.args.get('struttura_id', type=int)
+
+    superadmin = g.user['ruolo'] == 'superadmin'
+    if superadmin:
+        strutture = query_all("SELECT id, nome FROM strutture ORDER BY nome")
+    else:
+        proprio = g.user.get('struttura_id') or getattr(g, 'struttura_id', None)
+        strutture = query_all("SELECT id, nome FROM strutture WHERE id = ?", (proprio,))
+        struttura_id = proprio
+
+    # Solo frammenti fissi: i valori viaggiano sempre come parametri.
+    where, params = [], []
+    if struttura_id:
+        where.append("u.struttura_id = ?")
+        params.append(struttura_id)
+    if mese:
+        where.append("strftime('%Y-%m', u.creato_il) = ?")
+        params.append(mese)
+    where_sql = "WHERE " + " AND ".join(where) if where else ""
+
+    totale = query_one(
+        f"SELECT COUNT(*) AS c FROM uso_ia_principale u {where_sql}", params)['c']
+    pagine_tot = max((totale + per_pagina - 1) // per_pagina, 1)
+    pagina = min(pagina, pagine_tot)
+
+    righe = query_all(f"""
+        SELECT u.*, s.nome AS struttura_nome, d.nome AS divisione_nome,
+               TRIM(COALESCE(ut.nome, '') || ' ' || COALESCE(ut.cognome, '')) AS utente_nome
+        FROM uso_ia_principale u
+        JOIN strutture s ON s.id = u.struttura_id
+        LEFT JOIN divisioni d ON d.id = u.divisione_id
+        LEFT JOIN utenti ut ON ut.id = u.utente_id
+        {where_sql}
+        ORDER BY u.creato_il DESC, u.id DESC
+        LIMIT ? OFFSET ?
+    """, list(params) + [per_pagina, (pagina - 1) * per_pagina])
+
+    # SUM di soli NULL resta NULL: "non riportato", non zero.
+    totali = query_all(f"""
+        SELECT s.nome AS struttura_nome, COUNT(*) AS analisi,
+               SUM(u.pagine) AS pagine, SUM(u.token_input) AS token_input,
+               SUM(u.token_output) AS token_output
+        FROM uso_ia_principale u
+        JOIN strutture s ON s.id = u.struttura_id
+        {where_sql}
+        GROUP BY u.struttura_id
+        ORDER BY s.nome
+    """, params)
+
+    contesto = dict(righe=righe, totali=totali, strutture=strutture,
+                    filtri={'struttura_id': struttura_id, 'mese': mese},
+                    pagina=pagina, pagine_tot=pagine_tot, totale=totale,
+                    superadmin=superadmin)
+    if request.args.get('partial'):
+        return render_template('partials/uso_ia_tabella.html', **contesto)
+    return render_template('admin/uso_ia.html', **contesto)
 
 
 # ============================================================================

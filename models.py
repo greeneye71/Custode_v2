@@ -1241,6 +1241,19 @@ def _inserisci_uso(db_path, valori):
         conn.close()
 
 
+def formatta_token(n):
+    """Numero di token in forma breve: None -> '—' (non riportato, non zero),
+    999 -> '999', 12345 -> '12k', 1250000 -> '1.2M'."""
+    if n is None:
+        return '—'
+    n = int(n)
+    if n < 1000:
+        return str(n)
+    if n < 1_000_000 and round(n / 1000) < 1000:
+        return f"{round(n / 1000)}k"
+    return f"{n / 1_000_000:.1f}M"
+
+
 def registra_uso_principale(struttura_id, divisione_id, utente_id, import_id, origine,
                             provider, modello, pagine, uso, *, db_path=None):
     """Scrive una riga del registro d'uso del provider IA principale.
