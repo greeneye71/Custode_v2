@@ -4,6 +4,7 @@ AI-powered unified import: upload, classify, analyze, preview, approve.
 Supports: inventario, verbale di manutenzione, verifica di sicurezza elettrica.
 """
 
+import dataclasses
 import json
 import logging
 import os
@@ -19,7 +20,8 @@ from werkzeug.utils import secure_filename
 import allegati
 import coda_import
 from import_esecuzione import (DOC_TYPE_LABELS, Esecutore, Scelte, esegui_import,
-                               chiudi_import, _rimuovi_file_copiati)  # noqa: F401
+                               chiudi_import, ImportNonEseguibile,
+                               _rimuovi_file_copiati)  # noqa: F401
 from auth import login_required
 from models import (query_one, query_all, execute, log_attivita, upload_subdir,
                     nome_file_unico, apparecchio_accessibile,
@@ -903,10 +905,17 @@ def esegui(id):
     tipo = import_rec['tipo_import']
     righe_ids = [int(r) for r in selected_ids if str(r).strip().isdigit()]
     esecutore = _esecutore_da_richiesta()
+    if esecutore.struttura_id is None and esecutore.ruolo == 'superadmin':
+        # Il superadmin senza impersonazione vede ogni import
+        # (get_import_in_scope): esegue nella struttura dell'import stesso.
+        esecutore = dataclasses.replace(esecutore, struttura_id=import_rec['struttura_id'])
     try:
         esito = esegui_import(import_rec, righe_ids, esecutore,
                               _scelte_da_form(request.form, righe_ids),
                               uploads_path=current_app.config['UPLOADS_PATH'])
+    except ImportNonEseguibile as e:
+        flash(str(e), 'warning')
+        return redirect(url_for('import.preview', id=id))
     except ValueError:
         flash(f'Tipo import non riconosciuto: {tipo}', 'danger')
         return redirect(url_for('import.preview', id=id))

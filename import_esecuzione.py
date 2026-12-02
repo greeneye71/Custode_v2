@@ -68,11 +68,43 @@ class EsitoEsecuzione:
     manutenzioni_inserite: list[int] = field(default_factory=list)
 
 
+class ImportNonEseguibile(ValueError):
+    """L'import non si puo' eseguire: fuori perimetro, gia' confermato o annullato."""
+
+
+def _verifica_eseguibile(import_rec, esecutore):
+    """Rifiuta, prima di qualunque scrittura, un import che non va eseguito.
+
+    Lo stato si rilegge dal database e non dal dizionario del chiamante: un
+    secondo POST, o una conferma automatica arrivata nel frattempo, non
+    devono duplicare le righe ne' azzerare conferma_automatica e la finestra
+    di annullamento.
+    """
+    attuale = query_one(
+        "SELECT struttura_id, completed_at, annullato_il FROM import_history WHERE id = ?",
+        (import_rec['id'],)
+    )
+    if not attuale:
+        raise ImportNonEseguibile("Import non trovato.")
+    if attuale['struttura_id'] is None:
+        raise ImportNonEseguibile("Import senza struttura: va prima assegnato a una struttura.")
+    if esecutore.struttura_id != attuale['struttura_id']:
+        raise ImportNonEseguibile("Import di un'altra struttura: esecuzione non consentita.")
+    if attuale['annullato_il']:
+        raise ImportNonEseguibile("Import annullato: non si puo' eseguire.")
+    if attuale['completed_at']:
+        raise ImportNonEseguibile("Import gia' confermato.")
+
+
 def esegui_import(import_rec, righe_ids, esecutore, scelte=None, *, uploads_path):
     """Scrive le righe scelte di un import nel perimetro dell'esecutore.
 
-    Solleva ValueError per un `tipo_import` sconosciuto.
+    Solleva ImportNonEseguibile (sottoclasse di ValueError) per un import
+    senza struttura, di una struttura diversa da quella dell'esecutore, gia'
+    confermato o annullato; ValueError per un `tipo_import` sconosciuto.
+    In entrambi i casi non scrive nulla.
     """
+    _verifica_eseguibile(import_rec, esecutore)
     scelte = scelte or Scelte()
     tipo = import_rec['tipo_import']
     if tipo == 'inventario':

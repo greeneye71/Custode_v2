@@ -27,7 +27,8 @@ def ambiente(app):
         sid_b = execute("INSERT INTO strutture (nome,codice,attiva) VALUES ('Clinica B','EB',1)").lastrowid
         d1 = execute("INSERT INTO divisioni (nome,codice,struttura_id) VALUES ('Div 1','ED1',?)", (sid,)).lastrowid
         d2 = execute("INSERT INTO divisioni (nome,codice,struttura_id) VALUES ('Div 2','ED2',?)", (sid,)).lastrowid
-        execute("INSERT INTO divisioni (nome,codice,struttura_id) VALUES ('Div B','EDB',?)", (sid_b,))
+        db_ = execute("INSERT INTO divisioni (nome,codice,struttura_id) VALUES ('Div B','EDB',?)",
+                      (sid_b,)).lastrowid
         pw = generate_password_hash('Passw0rd!')
         admin = execute(
             "INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,struttura_id,primo_accesso) "
@@ -44,7 +45,7 @@ def ambiente(app):
             "descrizione,ubicazione,stato) "
             "VALUES (?,?,'ESI-001','Acme','Uno','Monitor','Sala 1','funzionante')", (d1, sid)
         ).lastrowid
-    return {'sid': sid, 'sid_b': sid_b, 'd1': d1, 'd2': d2, 'admin': admin,
+    return {'sid': sid, 'sid_b': sid_b, 'd1': d1, 'd2': d2, 'db': db_, 'admin': admin,
             'admin_b': admin_b, 'tecnico': tecnico, 'aid': aid}
 
 
@@ -164,12 +165,17 @@ def test_apparecchio_aggiornato_elencato(app, ambiente):
 
 
 def test_esecutore_di_altra_struttura_non_tocca_l_apparecchio(app, ambiente):
-    from models import query_one
+    """Import della struttura B il cui match punta a un apparecchio di A
+    (analisi difettosa): l'esecutore di B non deve scriverci sopra."""
+    from models import execute, query_one
     rec, ids = _import_con_righe(app, ambiente, 'verifica_elettrica', [
         ({'matricola': 'ESI-001', 'data_verifica': '2026-01-10', 'esito': 'positivo'},
          ambiente['aid']),
     ])
     with app.app_context():
+        execute("UPDATE import_history SET struttura_id = ?, divisione_id = ? WHERE id = ?",
+                (ambiente['sid_b'], ambiente['db'], rec['id']))
+        rec = query_one("SELECT * FROM import_history WHERE id = ?", (rec['id'],))
         esito = esegui_import(rec, ids,
                               Esecutore(ambiente['admin_b'], 'admin', ambiente['sid_b']),
                               uploads_path=_uploads(app))
@@ -268,3 +274,112 @@ def test_conferma_email_scrive_import_id(client, app, ambiente):
                                  (ambiente['aid'],))
     assert manutenzione is not None
     assert manutenzione['import_id'] == import_id
+
+
+# ---------------------------------------------------------------------------
+# Correzioni round 1: perimetro dell'import e riesecuzione
+# ---------------------------------------------------------------------------
+
+def _conteggi():
+    from models import query_one
+    return tuple(query_one(f"SELECT COUNT(*) AS n FROM {t}")['n']
+                 for t in ('apparecchi', 'verifiche', 'manutenzioni'))
+
+
+def test_import_senza_struttura_rifiutato(app, ambiente):
+    from import_esecuzione import ImportNonEseguibile
+    from models import execute, query_one
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    with app.app_context():
+        execute("UPDATE import_history SET struttura_id = NULL WHERE id = ?", (rec['id'],))
+        prima = _conteggi()
+        with pytest.raises(ImportNonEseguibile):
+            esegui_import(dict(rec, struttura_id=None), ids,
+                          Esecutore(ambiente['admin'], 'admin', ambiente['sid']),
+                          uploads_path=_uploads(app))
+        assert _conteggi() == prima
+        assert query_one("SELECT stato FROM import_preview WHERE id = ?",
+                         (ids[0],))['stato'] == 'pending'
+
+
+def test_import_di_altra_struttura_rifiutato(app, ambiente):
+    from import_esecuzione import ImportNonEseguibile
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    with app.app_context():
+        prima = _conteggi()
+        for sid in (ambiente['sid_b'], None):
+            with pytest.raises(ImportNonEseguibile):
+                esegui_import(rec, ids, Esecutore(ambiente['admin_b'], 'admin', sid),
+                              uploads_path=_uploads(app))
+        assert _conteggi() == prima
+
+
+def test_import_confermato_non_si_riesegue(app, ambiente):
+    from import_esecuzione import ImportNonEseguibile
+    from models import execute, query_one
+    rec, ids = _import_con_righe(app, ambiente, 'verbale_manutenzione', [
+        ({'matricola': 'ESI-001', 'tipo': 'preventiva', 'data_intervento': '2026-02-01'},
+         ambiente['aid']),
+    ])
+    esecutore = Esecutore(ambiente['tecnico'], 'tecnico', ambiente['sid'])
+    with app.app_context():
+        esito = esegui_import(rec, ids, esecutore, uploads_path=_uploads(app))
+        chiudi_import(rec, esito, esecutore, automatica=True)
+        # Anche con le righe di nuovo "pending", un import confermato non riparte.
+        execute("UPDATE import_preview SET stato = 'pending' WHERE import_id = ?", (rec['id'],))
+        prima = _conteggi()
+        with pytest.raises(ImportNonEseguibile):
+            esegui_import(rec, ids, esecutore, uploads_path=_uploads(app))
+        assert _conteggi() == prima
+        assert query_one("SELECT conferma_automatica FROM import_history WHERE id = ?",
+                         (rec['id'],))['conferma_automatica'] == 1
+
+
+def test_import_annullato_non_si_esegue(app, ambiente):
+    from import_esecuzione import ImportNonEseguibile
+    from models import execute
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    with app.app_context():
+        execute("UPDATE import_history SET annullato_il = datetime('now') WHERE id = ?",
+                (rec['id'],))
+        prima = _conteggi()
+        with pytest.raises(ImportNonEseguibile):
+            esegui_import(rec, ids, Esecutore(ambiente['admin'], 'admin', ambiente['sid']),
+                          uploads_path=_uploads(app))
+        assert _conteggi() == prima
+
+
+def test_rotta_doppio_post_non_duplica(client, app, ambiente):
+    from models import query_one
+    rec, ids = _import_con_righe(app, ambiente, 'verifica_elettrica', [
+        ({'matricola': 'ESI-001', 'data_verifica': '2026-01-10', 'esito': 'positivo'},
+         ambiente['aid']),
+    ])
+    entra(client, 'adminesec@i.it')
+    dati = {'selected': [str(i) for i in ids]}
+    client.post(f'/import/{rec["id"]}/esegui', data=dati)
+    risposta = client.post(f'/import/{rec["id"]}/esegui', data=dati, follow_redirects=True)
+    assert risposta.status_code == 200
+    assert "Import gia' confermato." in risposta.data.decode('utf-8').replace('&#39;', "'")
+    with app.app_context():
+        n = query_one("SELECT COUNT(*) AS n FROM verifiche WHERE import_id = ?",
+                      (rec['id'],))['n']
+    assert n == 1
+
+
+def test_rotta_superadmin_senza_impersonazione(client, app, ambiente):
+    """Il superadmin che non impersona nessuno esegue nella struttura dell'import."""
+    from models import execute, query_all
+    with app.app_context():
+        execute(
+            "INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,primo_accesso) "
+            "VALUES ('superesec@i.it',?,'S','A','superadmin',0)",
+            (generate_password_hash('Passw0rd!'),))
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    entra(client, 'superesec@i.it')
+    client.post(f'/import/{rec["id"]}/esegui', data={'selected': [str(i) for i in ids]})
+    with app.app_context():
+        schede = query_all("SELECT struttura_id, import_id FROM apparecchi "
+                           "WHERE matricola LIKE 'NUOVA-%'")
+    assert len(schede) == 2
+    assert {(s['struttura_id'], s['import_id']) for s in schede} == {(ambiente['sid'], rec['id'])}
