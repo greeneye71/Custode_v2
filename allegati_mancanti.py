@@ -7,6 +7,7 @@ mai automatica e vive altrove, dietro conferma esplicita.
 """
 import os
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from struttura_service import COLONNE_ALLEGATI
@@ -155,3 +156,55 @@ def motivo_rifiuto(uploads_path: str, n_mancanti: int, n_riferimenti: int) -> st
                 f"({round(100 * n_mancanti / n_riferimenti)} %) puntano a file "
                 f"assenti. {_AVVERTENZA}")
     return None
+
+
+class RimozioneRifiutata(Exception):
+    """L'insieme dei mancanti non e' plausibile: nessuna scrittura e' avvenuta."""
+
+
+@dataclass
+class EsitoRimozione:
+    rimossi: list[RiferimentoMancante]
+    ignorate: int   # chiavi inviate che non corrispondono a un mancante attuale
+
+
+def rimuovi_riferimenti(conn: sqlite3.Connection, uploads_path: str,
+                        chiavi_mostrate: Iterable[str]) -> EsitoRimozione:
+    """Toglie dal database i soli riferimenti mostrati e ancora mancanti.
+
+    Non e' mai automatica: la chiama soltanto la pagina di conferma. Tocca solo
+    il database (mai file su disco) e non fa commit: lo fa chi chiama, dentro
+    la sua transazione. Tabella e colonna vengono da COLONNE_ALLEGATI tramite
+    il RiferimentoMancante ricalcolato, mai dalla stringa inviata; ogni
+    scrittura richiede anche che il valore sia ancora quello mostrato.
+    """
+    mancanti = trova_mancanti(conn, uploads_path)
+    motivo = motivo_rifiuto(uploads_path, len(mancanti), conta_riferimenti(conn))
+    if motivo:
+        raise RimozioneRifiutata(motivo)
+    indice = {m.chiave: m for m in mancanti}
+    rimossi = []
+    ignorate = 0
+    viste = set()
+    for chiave in chiavi_mostrate:
+        if chiave in viste:
+            continue
+        viste.add(chiave)
+        m = indice.get(chiave)
+        if m is None:
+            ignorate += 1
+            continue
+        if m.effetto == 'cancella':
+            cur = conn.execute(
+                f"DELETE FROM {m.tabella} WHERE id = ? AND {m.colonna} = ?",
+                (m.riga_id, m.percorso))
+        else:
+            nuovo = 'NULL' if m.effetto == 'svuota' else "''"
+            cur = conn.execute(
+                f"UPDATE {m.tabella} SET {m.colonna} = {nuovo} "
+                f"WHERE id = ? AND {m.colonna} = ?", (m.riga_id, m.percorso))
+        if cur.rowcount:
+            rimossi.append(m)
+        else:
+            ignorate += 1
+    return EsitoRimozione(rimossi, ignorate)

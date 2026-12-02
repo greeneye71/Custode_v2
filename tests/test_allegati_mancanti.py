@@ -1,6 +1,6 @@
 """Elenco dei riferimenti ad allegati mancanti e protezione dal volume non montato.
 
-Si trovano e si descrivono soltanto: nessuna rimozione, qui.
+Si trovano, si descrivono e (solo su conferma esplicita) si rimuovono dal database.
 """
 import os
 
@@ -161,3 +161,101 @@ def test_la_fotografia_usa_lo_stesso_elenco(conn, scenario_base, tmp_path):
     foto = stato.raccogli(conn, {'uploads_path': str(tmp_path)}, str(tmp_path))
     assert foto['uploads']['mancanti'] == sorted(
         m.percorso for m in allegati_mancanti.trova_mancanti(conn, str(tmp_path)))
+
+
+# --- rimozione dei riferimenti mostrati ------------------------------------
+
+def _chiavi(conn, uploads):
+    return [m.chiave for m in allegati_mancanti.trova_mancanti(conn, str(uploads))]
+
+
+def test_rimozione_effetti_per_tipo(conn, scenario_base, tmp_path):
+    ids = _scenario(conn, scenario_base, tmp_path)
+    tutte = _chiavi(conn, tmp_path)
+    esito = allegati_mancanti.rimuovi_riferimenti(conn, str(tmp_path), tutte)
+    conn.commit()
+    assert len(esito.rimossi) == len(COLONNE_ALLEGATI) and esito.ignorate == 0
+    assert conn.execute('SELECT COUNT(*) FROM documenti').fetchone()[0] == 0
+    assert conn.execute('SELECT COUNT(*) FROM impianti_documenti').fetchone()[0] == 0
+    assert conn.execute('SELECT foto_path FROM apparecchi WHERE id=?',
+                        (ids['apparecchio_id'],)).fetchone()[0] is None
+    for tab, col in [('manutenzioni', 'verbale_path'), ('verifiche', 'documento_path'),
+                     ('impianti_interventi', 'verbale_path'), ('strutture', 'logo_path')]:
+        assert conn.execute(f'SELECT {col} FROM {tab}').fetchone()[0] is None  # la scheda resta
+    assert conn.execute('SELECT filepath FROM import_history').fetchone()[0] == ''
+    assert allegati_mancanti.trova_mancanti(conn, str(tmp_path)) == []
+    # le foto presenti non sono state toccate
+    assert conn.execute(
+        "SELECT COUNT(*) FROM apparecchi WHERE foto_path LIKE '%presente_%'"
+    ).fetchone()[0] == 11
+
+
+def test_rimozione_solo_le_chiavi_mostrate(conn, scenario_base, tmp_path):
+    _scenario(conn, scenario_base, tmp_path)
+    sola = [k for k in _chiavi(conn, tmp_path) if k.startswith('manutenzioni|')]
+    esito = allegati_mancanti.rimuovi_riferimenti(conn, str(tmp_path), sola)
+    conn.commit()
+    assert [m.tabella for m in esito.rimossi] == ['manutenzioni']
+    assert conn.execute('SELECT verbale_path FROM manutenzioni').fetchone()[0] is None
+    assert conn.execute('SELECT documento_path FROM verifiche').fetchone()[0] is not None
+
+
+def test_chiavi_duplicate_contate_una_volta(conn, scenario_base, tmp_path):
+    _scenario(conn, scenario_base, tmp_path)
+    k = [x for x in _chiavi(conn, tmp_path) if x.startswith('manutenzioni|')][0]
+    esito = allegati_mancanti.rimuovi_riferimenti(conn, str(tmp_path), [k, k])
+    assert len(esito.rimossi) == 1
+
+
+def test_chiave_non_piu_mancante_ignorata(conn, scenario_base, tmp_path):
+    _scenario(conn, scenario_base, tmp_path)
+    k = [x for x in _chiavi(conn, tmp_path) if x.startswith('verifiche|')][0]
+    percorso = k.split('|', 3)[3]
+    destinazione = tmp_path / percorso
+    destinazione.parent.mkdir(parents=True, exist_ok=True)
+    destinazione.write_bytes(b'x')
+    esito = allegati_mancanti.rimuovi_riferimenti(conn, str(tmp_path), [k])
+    assert esito.rimossi == [] and esito.ignorate == 1
+    assert conn.execute('SELECT documento_path FROM verifiche').fetchone()[0] == percorso
+
+
+def test_valore_cambiato_ignorato(conn, scenario_base, tmp_path):
+    ids = _scenario(conn, scenario_base, tmp_path)
+    k = [x for x in _chiavi(conn, tmp_path) if x.startswith('apparecchi|')][0]
+    nuovo = 'strutture/1/foto/altro_mancante.jpg'
+    conn.execute('UPDATE apparecchi SET foto_path = ? WHERE id = ?',
+                 (nuovo, ids['apparecchio_id']))
+    conn.commit()
+    esito = allegati_mancanti.rimuovi_riferimenti(conn, str(tmp_path), [k])
+    assert esito.rimossi == [] and esito.ignorate == 1
+    assert conn.execute('SELECT foto_path FROM apparecchi WHERE id=?',
+                        (ids['apparecchio_id'],)).fetchone()[0] == nuovo
+
+
+def test_chiave_inventata_ignorata(conn, scenario_base, tmp_path):
+    _scenario(conn, scenario_base, tmp_path)
+    esito = allegati_mancanti.rimuovi_riferimenti(
+        conn, str(tmp_path),
+        ['utenti|password_hash|1|x', 'apparecchi|foto_path|1 OR 1=1|x', 'spazzatura'])
+    assert esito.rimossi == [] and esito.ignorate == 3
+    assert conn.execute(
+        'SELECT COUNT(*) FROM utenti WHERE password_hash IS NULL').fetchone()[0] == 0
+    assert len(allegati_mancanti.trova_mancanti(conn, str(tmp_path))) == len(COLONNE_ALLEGATI)
+
+
+def test_rimozione_rifiutata_con_cartella_vuota(conn, scenario_base, tmp_path):
+    _scenario(conn, scenario_base, tmp_path)
+    vuota = tmp_path / 'vuota'
+    (vuota / 'strutture' / '1').mkdir(parents=True)
+    with pytest.raises(allegati_mancanti.RimozioneRifiutata):
+        allegati_mancanti.rimuovi_riferimenti(conn, str(vuota), ['manutenzioni|verbale_path|1|x'])
+    assert conn.execute('SELECT verbale_path FROM manutenzioni').fetchone()[0] is not None
+    assert conn.execute('SELECT COUNT(*) FROM documenti').fetchone()[0] == 1
+
+
+def test_rimozione_non_fa_commit(conn, scenario_base, tmp_path):
+    _scenario(conn, scenario_base, tmp_path)
+    tutte = _chiavi(conn, tmp_path)
+    allegati_mancanti.rimuovi_riferimenti(conn, str(tmp_path), tutte)
+    conn.rollback()
+    assert len(allegati_mancanti.trova_mancanti(conn, str(tmp_path))) == len(COLONNE_ALLEGATI)
