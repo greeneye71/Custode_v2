@@ -6,6 +6,48 @@ Versioning basato su [Semantic Versioning](https://semver.org/lang/it/).
 
 ---
 
+## [3.0.1] - 2026-12-03
+
+Correzioni emerse dall'analisi del codice dopo la 3.0.0. Nessuna modifica allo
+schema (resta 300).
+
+### Aggiunto
+- Modifica di una voce del piano di manutenzione di un impianto: pulsante
+  "Modifica" su ogni riga, con il modulo precompilato. La rotta esisteva dalla
+  2.7 ma nessuna pagina la chiamava. Cambiando la data, gli avvisi ripartono
+  per la nuova scadenza.
+
+### Corretto
+- Inventario: una riga con una matricola non presente creava un apparecchio
+  nuovo solo se nessuna scheda aveva la stessa descrizione o la stessa
+  marca e modello; altrimenti veniva abbinata a quella scheda, l'apparecchio
+  non veniva creato e la scheda esistente veniva riscritta. Ora l'abbinamento
+  approssimato vale solo per le righe senza matricola, non prende mai un
+  apparecchio dismesso e senza struttura non abbina nulla.
+- Eliminare una manutenzione o una verifica cancellava l'allegato anche se
+  altre righe lo usavano (il flusso email scrive lo stesso verbale su tutte le
+  manutenzioni di un PDF con piu' apparecchi). Un file ora resta finche' una
+  riga lo cita; vale anche per l'annullamento di un import.
+- Strutture assegnate a un tecnico: salvate in una sola transazione, id non
+  validi scartati, e le strutture disattivate non vengono piu' tolte salvando
+  il modulo (che mostra solo le attive).
+- Due conferme dello stesso import nello stesso istante potevano scrivere due
+  volte le righe: ogni riga ora si prende in carico una sola volta, e la
+  chiusura non riscrive i conteggi di una conferma gia' avvenuta.
+- Un errore subito dopo una conferma automatica riuscita, allo scadere
+  dell'attesa dell'inventario, riscriveva l'import come "da confermare" e
+  mandava un riepilogo fuorviante.
+
+### Rimosso
+- Configurazione email per divisione (`/admin/email-config/nuova`,
+  `/toggle` e il template): la tabella `email_config` non viene letta da
+  nessuno. `/admin/email-config` resta come redirect.
+- Dashboard superadmin (`/admin/superadmin/dashboard`), non raggiungibile da
+  nessun link.
+- Funzioni, costanti, variabili e import mai usati.
+
+---
+
 ## [3.0.0] - 2026-12-03
 
 Import automatico dei documenti ricevuti per email. Schema 300: nessuna tabella
