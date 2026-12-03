@@ -839,9 +839,19 @@ def _inventario_arrivato(rec):
 
 
 def _in_anteprima(rec, nota, ric):
-    """Chiude l'attesa: l'import resta da confermare a mano, senza scadenza."""
-    execute("UPDATE import_history SET stato = 'completed', attesa_inventario_fino = NULL, "
-            "errori_dettaglio = ? WHERE id = ?", (nota, rec['id']))
+    """Chiude l'attesa: l'import resta da confermare a mano, senza scadenza.
+
+    Solo se l'import e' ancora in attesa: dopo una conferma riuscita seguita
+    da un errore (la scadenza passa da _scadenza_dopo_errore) non si riscrive
+    un import gia' confermato e non parte un riepilogo "da confermare".
+    Restituisce None in quel caso.
+    """
+    chiusa = execute(
+        "UPDATE import_history SET stato = 'completed', attesa_inventario_fino = NULL, "
+        "errori_dettaglio = ? WHERE id = ? AND stato = 'pending' AND completed_at IS NULL",
+        (nota, rec['id'])).rowcount == 1
+    if not chiusa:
+        return None
     log_attivita(None, 'import_attesa_chiusa', 'import_history', rec['id'], nota,
                  struttura_id=rec['struttura_id'])
     try:

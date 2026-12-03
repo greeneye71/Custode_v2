@@ -278,3 +278,22 @@ def test_errore_persistente_non_salta_la_scadenza(app, amb, invii, monkeypatch):
     assert [v.esito for v in riepiloghi[0].voci] == ['da_confermare']
     assert len(invii) == 1
     assert _lancia(app, amb, 26) == [] and len(invii) == 1
+
+
+def test_errore_dopo_una_conferma_riuscita_non_la_dichiara_da_confermare(
+        app, amb, invii, monkeypatch):
+    """3.0.1: l'inventario arriva allo scadere, la conferma riesce e poi
+    qualcosa esplode. La scadenza non deve riscrivere un import confermato
+    ne' mandare un riepilogo 'da confermare'."""
+    attesa = _attesa(app, amb)
+    _inventario(app, amb)
+
+    def _esplode(*a, **k):
+        raise RuntimeError('guasto dopo la conferma')
+    monkeypatch.setattr(import_email, '_voce_importato', _esplode)
+    riepiloghi = _lancia(app, amb, 25)
+    rec = _rec(app, attesa)
+    assert rec['conferma_automatica'] == 1 and rec['completed_at'] is not None
+    assert '24 ore' not in (rec['errori_dettaglio'] or '')
+    assert all(v.esito != 'da_confermare' for r in riepiloghi for v in r.voci)
+    assert _n_verifiche(app) == 2
