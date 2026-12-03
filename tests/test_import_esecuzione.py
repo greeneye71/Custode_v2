@@ -230,7 +230,11 @@ def test_chiudi_import_manuale(app, ambiente):
 
 
 def test_rotta_esegui_invariata(client, app, ambiente):
-    from models import query_all, query_one
+    from models import execute, query_all, query_one
+    # 3.0.3: con un apparecchio della divisione assente dall'inventario la
+    # rotta torna all'anteprima; qui la divisione non ne ha.
+    with app.app_context():
+        execute("UPDATE apparecchi SET stato = 'dismesso' WHERE id = ?", (ambiente['aid'],))
     rec, ids = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
     entra(client, 'adminesec@i.it')
     risposta = client.post(f'/import/{rec["id"]}/esegui',
@@ -424,3 +428,60 @@ def test_chiudere_due_volte_non_riscrive_i_conteggi(app, ambiente):
                          " AND entita_id = ? AND azione LIKE 'import_%'", (rec['id'],))
     assert (dopo['righe_importate'], dopo['conferma_automatica']) == (2, 1)
     assert len(voci) == 1
+
+
+# ---------------------------------------------------------------------------
+# 3.0.3: apparecchi della divisione non presenti nell'inventario
+# ---------------------------------------------------------------------------
+
+def test_anteprima_inventario_mostra_assenti(client, app, ambiente):
+    rec, _ = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    entra(client, 'adminesec@i.it')
+    pagina = client.get(f'/import/{rec["id"]}/preview').data.decode('utf-8')
+    assert "non presenti nell&#39;inventario" in pagina or \
+        "non presenti nell'inventario" in pagina
+    assert 'ESI-001' in pagina and f'/apparecchi/{ambiente["aid"]}' in pagina
+    assert 'id="assenti"' in pagina
+
+
+def test_anteprima_inventario_tutto_abbinato_senza_sezione(client, app, ambiente):
+    righe = _nuove_schede() + [({'marca': 'Acme', 'modello': 'Uno',
+                                 'matricola': 'ESI-001'}, ambiente['aid'])]
+    rec, _ = _import_con_righe(app, ambiente, 'inventario', righe)
+    entra(client, 'adminesec@i.it')
+    pagina = client.get(f'/import/{rec["id"]}/preview').data.decode('utf-8')
+    assert 'id="assenti"' not in pagina
+
+
+def test_anteprima_verifica_senza_sezione(client, app, ambiente):
+    rec, _ = _import_con_righe(app, ambiente, 'verifica_elettrica', [
+        ({'matricola': 'ALTRA-9', 'data_verifica': '2026-01-10', 'esito': 'positivo'}, None)])
+    entra(client, 'adminesec@i.it')
+    pagina = client.get(f'/import/{rec["id"]}/preview').data.decode('utf-8')
+    assert 'id="assenti"' not in pagina
+
+
+def test_esegui_inventario_con_assenti_torna_all_anteprima(client, app, ambiente):
+    from models import query_one
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    entra(client, 'adminesec@i.it')
+    risposta = client.post(f'/import/{rec["id"]}/esegui',
+                           data={'selected': [str(i) for i in ids]})
+    assert risposta.status_code == 302
+    assert risposta.headers['Location'].endswith(f'/import/{rec["id"]}/preview#assenti')
+    pagina = client.get(risposta.headers['Location']).data.decode('utf-8')
+    assert 'ESI-001' in pagina
+    with app.app_context():
+        assert query_one("SELECT stato FROM apparecchi WHERE id = ?",
+                         (ambiente['aid'],))['stato'] == 'funzionante'
+
+
+def test_matricola_con_html_escapata(client, app, ambiente):
+    from models import execute
+    with app.app_context():
+        execute("UPDATE apparecchi SET matricola = '<b>X-1</b>' WHERE id = ?",
+                (ambiente['aid'],))
+    rec, _ = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    entra(client, 'adminesec@i.it')
+    pagina = client.get(f'/import/{rec["id"]}/preview').data.decode('utf-8')
+    assert '<b>X-1</b>' not in pagina and '&lt;b&gt;X-1&lt;/b&gt;' in pagina

@@ -1,0 +1,44 @@
+{# 3.0.3: apparecchi della divisione non presenti nell'inventario. Solo segnalazione. #}
+{% macro elenco(voci) %}
+<ul class="list-unstyled mb-2 small">
+    {% for a in voci %}
+    <li>
+        <a href="{{ url_for('apparecchi.dettaglio', id=a.id) }}">{{ a.marca }} {{ a.modello }}</a>
+        &middot; matricola {{ a.matricola or '(nessuna)' }}{% if a.ubicazione %} &middot; {{ a.ubicazione }}{% endif %}
+    </li>
+    {% endfor %}
+</ul>
+{% endmacro %}
+<div class="card mb-3 border-warning" id="assenti">
+    <div class="card-header">
+        <i class="bi bi-question-diamond me-1"></i>
+        Apparecchi della divisione non presenti nell'inventario ({{ assenti.totale }})
+    </div>
+    <div class="card-body">
+        <p class="text-muted small mb-2">Nessuno viene dismesso: controlla e dismetti a mano dalla scheda.</p>
+        {% if assenti.divisione_sbagliata %}
+        <div class="alert alert-warning py-2 small">
+            Nessun apparecchio della divisione è stato trovato nell'inventario: la divisione potrebbe essere sbagliata.
+        </div>
+        {% endif %}
+        {% if assenti.non_trovati %}
+        <h6 class="mb-1">Non trovati</h6>
+        {{ elenco(assenti.non_trovati) }}
+        {% endif %}
+        {% if assenti.quasi_uguali %}
+        <h6 class="mb-1">Matricola quasi uguale (possibile errore di lettura)</h6>
+        <ul class="list-unstyled mb-2 small">
+            {% for q in assenti.quasi_uguali %}
+            <li>
+                <a href="{{ url_for('apparecchi.dettaglio', id=q.apparecchio.id) }}">{{ q.apparecchio.marca }} {{ q.apparecchio.modello }}</a>
+                &middot; matricola {{ q.apparecchio.matricola }}; nel file: {{ q.matricola_inventario }}
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+        {% if assenti.senza_matricola %}
+        <h6 class="mb-1">Senza matricola (non confrontabili)</h6>
+        {{ elenco(assenti.senza_matricola) }}
+        {% endif %}
+    </div>
+</div>

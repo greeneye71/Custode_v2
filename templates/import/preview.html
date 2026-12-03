@@ -121,6 +121,10 @@
 </div>
 {% endif %}
 
+{% if assenti and not assenti.vuota %}
+{% include 'import/_assenti.html' %}
+{% endif %}
+
 {% if not (da_assegnare or fermo) %}
 <form method="POST" action="{{ url_for('import.esegui', id=import_rec.id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

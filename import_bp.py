@@ -20,6 +20,7 @@ from flask import (
 import allegati
 import annulla_import
 import coda_import
+import inventario_assenti
 from import_esecuzione import (DOC_TYPE_LABELS, Esecutore, Scelte, esegui_import,
                                chiudi_import, ImportNonEseguibile,
                                _rimuovi_file_copiati)  # noqa: F401
@@ -896,6 +897,7 @@ def preview(id):
         riconoscimento_motivo = ric.motivo
 
     return render_template('import/preview.html',
+                           assenti=_assenti(import_rec),
                            riconoscimento_motivo=riconoscimento_motivo,
                            **_riquadri_email(import_rec, ric),
                            import_rec=import_rec, rows=rows,
@@ -904,6 +906,19 @@ def preview(id):
                            apparecchi_list=apparecchi_list,
                            divisioni_list=divisioni_list,
                            divisione_attiva_id=divisione_attiva_id)
+
+
+def _assenti(import_rec):
+    """Apparecchi della divisione non presenti in un inventario analizzato (3.0.3).
+
+    None per gli altri tipi, per un import senza divisione o non ancora
+    analizzato: senza righe risulterebbe assente l'intera divisione.
+    """
+    if (import_rec['tipo_import'] != 'inventario' or not import_rec.get('divisione_id')
+            or import_rec['stato'] != 'completed'):
+        return None
+    return inventario_assenti.calcola(get_db(), import_rec['divisione_id'],
+                                      [import_rec['id']])
 
 
 def _riquadri_email(import_rec, ric):
@@ -1111,6 +1126,12 @@ def esegui(id):
     flash(f'Import completato: {esito.importate} importati, {esito.errori} errori.', 'success')
 
     if tipo == 'inventario':
+        rec = query_one("SELECT * FROM import_history WHERE id = ?", (id,))
+        assenti = _assenti(rec) if rec else None
+        if assenti is not None and not assenti.vuota:
+            flash(f"{assenti.totale} apparecchi della divisione non sono "
+                  "nell'inventario: controlla l'elenco.", 'warning')
+            return redirect(url_for('import.preview', id=id, _anchor='assenti'))
         return redirect(url_for('apparecchi.lista'))
     elif tipo == 'verbale_manutenzione':
         return redirect(url_for('manutenzioni.lista'))
