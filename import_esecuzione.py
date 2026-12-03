@@ -126,23 +126,30 @@ def chiudi_import(import_rec, esito, esecutore, *, automatica=False):
     M03: chiusura dell'import e riga di registro insieme. Un import segnato
     'completed' di cui il registro non sa nulla e' l'unica traccia che resta
     all'operatore quando qualcosa va storto.
+
+    Chiude solo un import ancora aperto: la seconda di due conferme
+    simultanee non riscrive conteggi, ora e conferma_automatica della prima.
+    Restituisce False se l'import era gia' chiuso.
     """
     tipo = import_rec['tipo_import']
     with transazione():
-        execute(
+        chiuso = execute(
             """UPDATE import_history SET
            stato = 'completed', righe_importate = ?, righe_errori = ?,
            completed_at = datetime('now'), attesa_inventario_fino = NULL,
            conferma_automatica = ?
-           WHERE id = ?""",
+           WHERE id = ? AND completed_at IS NULL""",
             (esito.importate, esito.errori, 1 if automatica else 0, import_rec['id'])
-        )
+        ).rowcount == 1
+        if not chiuso:
+            return False
         log_attivita(esecutore.utente_id,
                      'import_automatico' if automatica else 'import_esecuzione',
                      'import_history', import_rec['id'],
                      f"{DOC_TYPE_LABELS.get(tipo, tipo)}: {esito.importate} importati, "
                      f"{esito.errori} errori",
                      esecutore.ip, struttura_id=import_rec['struttura_id'])
+    return True
 
 
 def _rimuovi_file_copiati(percorsi):
@@ -203,6 +210,21 @@ def _copia_pagina(data, uploads_path, sottocartella, struttura_id, batch_ts, idx
     return f"{prefisso}/{dest_name}"
 
 
+def _prendi_riga(row_id):
+    """Prende in carico una riga `pending`, dentro la transazione della riga.
+
+    E' la prima scrittura della transazione: due conferme dello stesso import
+    che hanno superato entrambe _verifica_eseguibile si serializzano qui, e
+    la seconda trova la riga gia' presa e la salta invece di riscriverla.
+    Se la transazione fallisce, il rollback la rimette `pending` e il ramo
+    d'errore la segna `rejected`.
+    """
+    return execute(
+        "UPDATE import_preview SET stato = 'imported' WHERE id = ? AND stato = 'pending'",
+        (row_id,)
+    ).rowcount == 1
+
+
 def _rifiuta(row_id, nota):
     execute("UPDATE import_preview SET stato = 'rejected', note_revisione = ? WHERE id = ?",
             (nota, row_id))
@@ -253,6 +275,8 @@ def _esegui_inventario(import_rec, righe_ids, esecutore, scelte, uploads_path, e
             # inserito e la riga ancora "da importare", pronta a duplicarlo
             # al tentativo successivo.
             with transazione():
+                if not _prendi_riga(row_id):
+                    continue
                 data = json.loads(row['dati_estratti'])
                 if row['apparecchio_match_id']:
                     # Il match nasce nel thread di analisi: prima di riscrivere la
@@ -365,6 +389,8 @@ def _esegui_verbali(import_rec, righe_ids, esecutore, scelte, uploads_path, esit
             # gli allegati gia' copiati vengono rimossi a mano nel except,
             # perche' il rollback non tocca il disco.
             with transazione():
+                if not _prendi_riga(row_id):
+                    continue
                 data = json.loads(row['dati_estratti'])
 
                 # Bug K: skip error items produced during page analysis
@@ -438,6 +464,8 @@ def _esegui_verifiche(import_rec, righe_ids, esecutore, scelte, uploads_path, es
             # della riga sono un'unica scrittura. Prima un errore a meta'
             # poteva lasciare la scheda nuova senza la sua verifica.
             with transazione():
+                if not _prendi_riga(row_id):
+                    continue
                 data = json.loads(row['dati_estratti'])
 
                 # Bug K: skip error items produced during page analysis

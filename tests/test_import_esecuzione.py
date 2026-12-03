@@ -383,3 +383,44 @@ def test_rotta_superadmin_senza_impersonazione(client, app, ambiente):
                            "WHERE matricola LIKE 'NUOVA-%'")
     assert len(schede) == 2
     assert {(s['struttura_id'], s['import_id']) for s in schede} == {(ambiente['sid'], rec['id'])}
+
+
+# 3.0.1: due conferme dello stesso import che superano entrambe il controllo
+# iniziale (stesso istante) non devono scrivere due volte le stesse righe.
+# Si simula l'intreccio eseguendo due volte prima di chiudere.
+
+@pytest.mark.parametrize('tipo, righe', [
+    ('inventario', _nuove_schede()),
+    ('verbale_manutenzione', [
+        ({'matricola': 'ESI-001', 'tipo': 'preventiva', 'data_intervento': '2026-02-01'}, 'AID')]),
+    ('verifica_elettrica', [
+        ({'matricola': 'ESI-001', 'data_verifica': '2026-01-10', 'esito': 'positivo'}, 'AID')]),
+])
+def test_due_esecuzioni_intrecciate_non_duplicano(app, ambiente, tipo, righe):
+    righe = [(dati, ambiente['aid'] if match == 'AID' else match) for dati, match in righe]
+    rec, ids = _import_con_righe(app, ambiente, tipo, righe)
+    esecutore = Esecutore(ambiente['admin'], 'admin', ambiente['sid'])
+    with app.app_context():
+        prima = _conteggi()
+        primo = esegui_import(rec, ids, esecutore, uploads_path=_uploads(app))
+        dopo_primo = _conteggi()
+        secondo = esegui_import(rec, ids, esecutore, uploads_path=_uploads(app))
+        assert _conteggi() == dopo_primo != prima
+    assert primo.importate == len(ids)
+    assert (secondo.importate, secondo.errori) == (0, 0)
+
+
+def test_chiudere_due_volte_non_riscrive_i_conteggi(app, ambiente):
+    from import_esecuzione import EsitoEsecuzione
+    from models import query_one, query_all
+    rec, ids = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    esecutore = Esecutore(ambiente['admin'], 'admin', ambiente['sid'])
+    with app.app_context():
+        esito = esegui_import(rec, ids, esecutore, uploads_path=_uploads(app))
+        chiudi_import(rec, esito, esecutore, automatica=True)
+        chiudi_import(rec, EsitoEsecuzione(), esecutore)
+        dopo = query_one("SELECT * FROM import_history WHERE id = ?", (rec['id'],))
+        voci = query_all("SELECT 1 FROM log_attivita WHERE entita = 'import_history'"
+                         " AND entita_id = ? AND azione LIKE 'import_%'", (rec['id'],))
+    assert (dopo['righe_importate'], dopo['conferma_automatica']) == (2, 1)
+    assert len(voci) == 1
