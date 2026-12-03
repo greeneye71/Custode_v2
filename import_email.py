@@ -64,6 +64,9 @@ _MIN_TESTO_PDF = 20
 
 _NOTA_DA_ASSEGNARE = 'struttura da assegnare'
 _NOTA_VERBALE_IN_CODA = 'In attesa di revisione manuale'
+# Inventario con la struttura certa e la divisione no, quando il canale puo'
+# chiedere la divisione al mittente (Telegram): fermo prima dell'analisi.
+NOTA_ATTESA_DIVISIONE = "In attesa della divisione scelta dal mittente"
 
 
 @dataclass
@@ -88,6 +91,10 @@ class ContestoMessaggio:
     struttura_fissa: int | None
     uploads_path: str
     db_path: str
+    # 3.1.0. Canale dell'invio in import_history.canale: None = mail, 'telegram'.
+    canale: str | None = None
+    # Vero se il canale sa chiedere al mittente la divisione di un inventario.
+    chiedi_divisione: bool = False
 
 
 @dataclass
@@ -174,7 +181,7 @@ def riconosci_file(allegato: AllegatoEmail, ctx: ContestoMessaggio) -> FileRicon
 # ---------------------------------------------------------------------------
 
 def _nuovo_record(fr, ctx, filepath, struttura_id, divisione_id, stato, errori=None):
-    """Il record import_history di un allegato email.
+    """Il record import_history di un allegato email (o Telegram, con il canale).
 
     `tipo_import` provvisorio: il tipo riconosciuto, o 'inventario' come
     l'import manuale; l'analisi lo riscrive.
@@ -184,11 +191,11 @@ def _nuovo_record(fr, ctx, filepath, struttura_id, divisione_id, stato, errori=N
         """INSERT INTO import_history
            (tipo_import, filename, filepath, tipo_documento, divisione_id, struttura_id,
             email_from, email_subject, stato, errori_dettaglio, imported_by,
-            hash_sha256, riconoscimento)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            hash_sha256, riconoscimento, canale)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (ric.tipo or 'inventario', a.filename, filepath, a.ext, divisione_id,
          struttura_id, ctx.indirizzo, ctx.oggetto, stato, errori, ctx.mittente.id,
-         a.hash_sha256, ric.in_json())
+         a.hash_sha256, ric.in_json(), ctx.canale)
     ).lastrowid
 
 
@@ -267,7 +274,7 @@ def _importa(fr, ctx, inventari_confermati):
                                   None, None, 'pending')
         _registra_riconoscimento(fr, ctx, import_id)
         return VoceFile(a.filename, 'da_confermare', import_id=import_id, tipo=ric.tipo,
-                        motivo=ric.motivo, nota=_NOTA_DA_ASSEGNARE)
+                        motivo=ric.motivo, nota=_NOTA_DA_ASSEGNARE, scelta='struttura')
 
     sid, did = ric.struttura_id, ric.divisione_id
 
@@ -280,6 +287,19 @@ def _importa(fr, ctx, inventari_confermati):
         _registra_riconoscimento(fr, ctx, import_id)
         return VoceFile(a.filename, 'da_confermare', import_id=import_id, tipo=ric.tipo,
                         motivo=ric.motivo, nota=errore)
+
+    # 2b. Inventario con la divisione incerta, su un canale che puo' chiederla
+    # (Telegram): un inventario e' una divisione, quindi niente analisi con
+    # divisione_id NULL. Il file aspetta la scelta del mittente; nessuno slot.
+    if ctx.chiedi_divisione and ric.tipo == 'inventario' and not ric.tutto_alto():
+        _, relativo, _ = _copia_in(fr, ctx, 'import', sid)
+        import_id = _nuovo_record(fr, ctx, relativo, sid, None, 'pending',
+                                  errori=NOTA_ATTESA_DIVISIONE)
+        _registra_riconoscimento(fr, ctx, import_id)
+        nome_s, _ = _nomi(sid, None)
+        return VoceFile(a.filename, 'da_confermare', import_id=import_id, tipo=ric.tipo,
+                        struttura_nome=nome_s, motivo=ric.motivo,
+                        nota=NOTA_ATTESA_DIVISIONE, scelta='divisione')
 
     # Un UsoIA per file: sul principale riconoscimento e analisi vanno in una
     # riga sola; con il provider della struttura l'analisi non e' un costo
@@ -619,7 +639,7 @@ def elabora_messaggio(mail, msg_id, app_config: dict,
             oggetto=oggetto, indirizzo=indirizzo, app_config=app_config,
             cfg_sistema=cfg_sistema, struttura_fissa=struttura_fissa,
             uploads_path=current_app.config['UPLOADS_PATH'], db_path=db_path)
-        voci, esito = _elabora_allegati(msg, ctx)
+        voci, esito = elabora_allegati(*prepara_allegati(msg), ctx)
 
         if voci:
             invia_riepiloghi(app_config, conn, RiepilogoMessaggio(
@@ -630,9 +650,16 @@ def elabora_messaggio(mail, msg_id, app_config: dict,
         conn.close()
 
 
-def _elabora_allegati(msg, ctx):
-    """(voci, esito): doppioni, riconoscimenti, poi import in ordine di tipo."""
-    ammessi, voci = prepara_allegati(msg)
+def elabora_allegati(ammessi: list[AllegatoEmail], voci: list[VoceFile],
+                     ctx: ContestoMessaggio) -> tuple[list[VoceFile], str]:
+    """(voci, esito): doppioni, riconoscimenti, poi import in ordine di tipo.
+
+    Il cuore condiviso da mail e Telegram (3.1.0): `ammessi` sono gli allegati
+    gia' controllati, `voci` quelle dei file lasciati fuori, a cui si
+    aggiungono le altre. Esito FATTO o RIPROVA (coda delle analisi piena).
+    Ogni voce nata da un allegato porta il suo `hash_sha256`.
+    """
+    voci = list(voci)
     struttura_ids = [s.id for s in ctx.perimetro]
 
     da_riconoscere, visti, precedenti = [], set(), []
@@ -640,7 +667,8 @@ def _elabora_allegati(msg, ctx):
         precedente = (None if a.hash_sha256 in visti else
                       import_precedente(a.hash_sha256, ctx.mittente, struttura_ids))
         if a.hash_sha256 in visti or precedente is not None:
-            voci.append(VoceFile(a.filename, 'gia_ricevuto', nota='già ricevuto'))
+            voci.append(VoceFile(a.filename, 'gia_ricevuto', nota='già ricevuto',
+                                 hash_sha256=a.hash_sha256))
             if precedente is not None:
                 # Un messaggio ripreso dopo la coda piena: l'inventario gia'
                 # importato al primo giro conta nell'unione della sua divisione.
@@ -659,16 +687,20 @@ def _elabora_allegati(msg, ctx):
                 logger.error("Riconoscimento di %s non riuscito: %s",
                              a.filename, type(e).__name__)
                 voci.append(VoceFile(a.filename, 'fallito',
-                                     nota='errore durante il riconoscimento'))
+                                     nota='errore durante il riconoscimento',
+                                     hash_sha256=a.hash_sha256))
 
         riconosciuti.sort(key=lambda fr: _ORDINE_TIPI.get(fr.riconoscimento.tipo, 1))
         inventari_confermati = set()
         for n, fr in enumerate(riconosciuti):
             try:
-                voci.append(importa_file(fr, ctx, inventari_confermati))
+                voce = importa_file(fr, ctx, inventari_confermati)
+                voce.hash_sha256 = fr.allegato.hash_sha256
+                voci.append(voce)
             except CodaPiena:
                 voci += [VoceFile(r.allegato.filename, 'rimandato', tipo=r.riconoscimento.tipo,
-                                  nota='coda delle analisi piena: ripreso al prossimo giro')
+                                  nota='coda delle analisi piena: ripreso al prossimo giro',
+                                  hash_sha256=r.allegato.hash_sha256)
                          for r in riconosciuti[n:]]
                 esito = RIPROVA
                 break
@@ -677,7 +709,8 @@ def _elabora_allegati(msg, ctx):
                              fr.allegato.filename, type(e).__name__)
                 voci.append(VoceFile(fr.allegato.filename, 'fallito',
                                      tipo=fr.riconoscimento.tipo,
-                                     nota="errore imprevisto durante l'import"))
+                                     nota="errore imprevisto durante l'import",
+                                     hash_sha256=fr.allegato.hash_sha256))
         segnala_assenti(voci, ctx.db_path, precedenti)
     finally:
         # importa_file cancella la propria cartella; qui quelle dei file

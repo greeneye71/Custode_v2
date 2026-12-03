@@ -40,6 +40,13 @@ class VoceFile:
     # inventario_assenti.Assenti, solo sulla prima voce di un gruppo di
     # inventari della stessa divisione (3.0.3).
     assenti: object = None
+    # 3.1.0. SHA-256 del file, su ogni voce nata da un allegato (anche fallita
+    # o rimandata): Telegram la usa per ritentare il file.
+    hash_sha256: str | None = None
+    # Cosa aspetta il mittente: 'struttura' o 'divisione' (la mail la ignora).
+    scelta: str | None = None
+    # Destinazione scelta dal mittente invece che dall'IA.
+    scelta_mittente: bool = False
 
 
 @dataclass

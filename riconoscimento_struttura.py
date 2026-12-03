@@ -47,6 +47,9 @@ class Riconoscimento:
     tipo: Optional[str]
     motivo: str
     dati_letti: dict = field(default_factory=dict)
+    # Struttura e/o divisione scelte dal mittente con i bottoni di Telegram
+    # (3.1.0): valgono come `alta`, e il riepilogo ai superadmin lo dice.
+    scelta_mittente: bool = False
 
     def struttura_alta(self):
         return self.struttura_id is not None and self.sicurezza_struttura == 'alta'
@@ -78,6 +81,8 @@ class Riconoscimento:
             tipo=tipo if tipo in TIPI else None,
             motivo=_testo(d.get('motivo'), MAX_MOTIVO),
             dati_letti=_dati_letti(d.get('dati_letti')),
+            # Solo il booleano vero: una stringa o un 1 nel JSON non bastano.
+            scelta_mittente=d.get('scelta_mittente') is True,
         )
 
     @classmethod
