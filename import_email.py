@@ -532,7 +532,9 @@ def elabora_messaggio(mail, msg_id, app_config: dict,
     """
     msg = email_monitor._scarica_messaggio(mail, msg_id)
     oggetto = email_monitor._decode_header(msg['Subject']) or '(nessun oggetto)'
-    indirizzo = indirizzo_mittente(email_monitor._decode_header(msg['From']) or '')
+    # parseaddr sull'header grezzo: decodificato prima, un nome con la virgola
+    # ("=?utf-8?q?Rossi=2C_Mario?=") diventerebbe due indirizzi e nessuno valido.
+    indirizzo = indirizzo_mittente(str(msg['From'] or ''))
     ricevuto_il = msg['Date'] or datetime.now().strftime('%d/%m/%Y %H:%M')
     db_path = current_app.config['DATABASE_PATH']
 

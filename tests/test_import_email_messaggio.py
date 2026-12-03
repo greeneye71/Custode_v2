@@ -377,3 +377,42 @@ def test_eccezione_su_un_file_non_ferma_gli_altri(app, amb, ia, invii, monkeypat
     assert _n_import(app) == 1
     testo = _riepilogo(invii)
     assert 'File: a.csv\n  Esito: fallito' in testo and 'guasto' not in testo
+
+
+def test_nome_codificato_con_virgola_riconosce_il_tecnico(app, amb, ia, invii):
+    from import_email import FATTO
+    ia.predefinito = _ric(amb, 'inventario', sicurezza='media')
+    grezzo = _messaggio('segnaposto@x.it', [('a.csv', _csv(1))]).replace(
+        b'From: segnaposto@x.it',
+        b'From: =?utf-8?q?Rossi=2C_Mario?= <tecnico@ditta.it>')
+    casella = CasellaFinta({b'1': grezzo})
+    assert _elabora(app, casella, b'1') == FATTO
+    assert _n_import(app) == 1
+    assert _q(app, "SELECT 1 FROM log_attivita "
+                   "WHERE azione = 'email_mittente_rifiutato'") == []
+
+
+def test_admin_non_importa_in_un_altra_struttura(app, amb, ia, invii):
+    from models import execute
+    with app.app_context():
+        execute("INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,struttura_id,"
+                "primo_accesso) VALUES ('admin@alfa.it','x','Ada','Admin','admin',?,0)",
+                (amb['alfa'],))
+    ia.predefinito = _ric(amb, 'inventario', struttura='beta', divisione='b1')
+    casella = CasellaFinta({b'1': _messaggio('admin@alfa.it', [('a.csv', _csv(1))])})
+    _elabora(app, casella, b'1')
+    assert _q(app, "SELECT struttura_id FROM import_history") == [{'struttura_id': None}]
+    assert _q(app, "SELECT 1 FROM apparecchi WHERE struttura_id = ?", (amb['beta'],)) == []
+    assert ia.analisi == []
+
+
+def test_riprova_lascia_il_messaggio_non_letto(app, amb, ia, invii, monkeypatch):
+    import email_monitor
+    monkeypatch.setattr(coda_import, 'prenota', lambda *a, **k: False)
+    ia.predefinito = _ric(amb, 'inventario')
+    casella = CasellaFinta({b'1': _messaggio(TECNICO, [('inventario.csv', _csv(100))])})
+    app.config['APP_CONFIG'].update({'imap_enabled': True, 'imap_account': 'import@x.it',
+                                     'imap_server': 'imap.x.it', 'imap_password': 'p'})
+    monkeypatch.setattr(email_monitor.imaplib, 'IMAP4_SSL', lambda *a, **k: casella)
+    email_monitor.check_all_emails(app)
+    assert casella.letti == [] and _n_import(app) == 0
