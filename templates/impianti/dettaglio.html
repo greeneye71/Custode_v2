@@ -309,6 +309,10 @@
                             </td>
                             <td class="text-end">
                                 {% if current_user.ruolo in ('admin', 'superadmin', 'tecnico') %}
+                                <button type="button" class="btn btn-sm btn-outline-primary" title="Modifica"
+                                        data-bs-toggle="modal" data-bs-target="#modifica-voce-{{ s.id }}">
+                                    <i class="bi bi-pencil"></i>
+                                </button>
                                 <form method="POST"
                                       action="{{ url_for('impianti.sospendi_scadenza', scadenza_id=s.id) }}"
                                       class="d-inline" onsubmit="return confirm('Sospendere questa voce di piano?')">
@@ -327,6 +331,89 @@
                 </table>
             </div>
         </div>
+
+        {% if current_user.ruolo in ('admin', 'superadmin', 'tecnico') %}
+        {% for s in piano %}
+        <div class="modal fade" id="modifica-voce-{{ s.id }}" tabindex="-1"
+             aria-labelledby="modifica-voce-{{ s.id }}-titolo" aria-hidden="true">
+            <div class="modal-dialog modal-lg">
+                <form method="POST" class="modal-content"
+                      action="{{ url_for('impianti.modifica_scadenza', scadenza_id=s.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <div class="modal-header">
+                        <h5 class="modal-title" id="modifica-voce-{{ s.id }}-titolo">Modifica voce di piano</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Chiudi"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <label for="mv-{{ s.id }}-nome" class="form-label">Nome verifica <span class="text-danger">*</span></label>
+                                <input type="text" class="form-control" id="mv-{{ s.id }}-nome" name="nome"
+                                       value="{{ s.nome }}" required>
+                            </div>
+                            <div class="col-md-6">
+                                <label for="mv-{{ s.id }}-rif" class="form-label">Riferimento normativo</label>
+                                <input type="text" class="form-control" id="mv-{{ s.id }}-rif" name="riferimento_normativo"
+                                       value="{{ s.riferimento_normativo or '' }}">
+                            </div>
+                            <div class="col-md-4">
+                                <label for="mv-{{ s.id }}-comp" class="form-label">Componente</label>
+                                <select class="form-select" id="mv-{{ s.id }}-comp" name="componente_id">
+                                    <option value="">-</option>
+                                    {% for c in componenti %}
+                                    <option value="{{ c.id }}" {% if c.id == s.componente_id %}selected{% endif %}>{{ c.descrizione }}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="mv-{{ s.id }}-per" class="form-label">Periodicita' (mesi)</label>
+                                <input type="number" class="form-control" id="mv-{{ s.id }}-per" name="periodicita_mesi"
+                                       min="1" max="600" placeholder="vuoto = una tantum"
+                                       value="{{ s.periodicita_mesi or '' }}">
+                            </div>
+                            <div class="col-md-4">
+                                <label for="mv-{{ s.id }}-pross" class="form-label">Prossima scadenza <span class="text-danger">*</span></label>
+                                <input type="date" class="form-control" id="mv-{{ s.id }}-pross" name="prossima_scadenza"
+                                       value="{{ s.prossima_scadenza }}" required>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="mv-{{ s.id }}-ant" class="form-label">Giorni di anticipo avviso</label>
+                                <input type="number" class="form-control" id="mv-{{ s.id }}-ant" name="giorni_anticipo"
+                                       min="0" max="365" value="{{ s.giorni_anticipo }}">
+                            </div>
+                            <div class="col-md-4">
+                                <label for="mv-{{ s.id }}-email" class="form-label">Email extra da avvisare</label>
+                                <input type="email" class="form-control" id="mv-{{ s.id }}-email" name="email_extra"
+                                       value="{{ s.email_extra or '' }}">
+                            </div>
+                            <div class="col-md-4 d-flex align-items-end">
+                                <div class="form-check">
+                                    <input type="checkbox" class="form-check-input" id="mv-{{ s.id }}-man"
+                                           name="avvisa_manutentore" value="1" {% if s.avvisa_manutentore %}checked{% endif %}>
+                                    <label class="form-check-label" for="mv-{{ s.id }}-man">Avvisa il manutentore</label>
+                                </div>
+                            </div>
+                            <div class="col-12">
+                                <label for="mv-{{ s.id }}-note" class="form-label">Note</label>
+                                <input type="text" class="form-control" id="mv-{{ s.id }}-note" name="note"
+                                       value="{{ s.note or '' }}">
+                            </div>
+                        </div>
+                        <p class="form-text mt-3 mb-0">
+                            Cambiando la prossima scadenza, gli avvisi ripartono per la nuova data.
+                        </p>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annulla</button>
+                        <button type="submit" class="btn btn-primary">
+                            <i class="bi bi-check-lg me-1"></i> Salva
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+        {% endfor %}
+        {% endif %}
 
         {% if current_user.ruolo in ('admin', 'superadmin', 'tecnico') %}
         <div class="card mb-4">

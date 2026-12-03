@@ -1228,3 +1228,63 @@ def test_rimozione_struttura_con_impianti_firmati(app, ambiente):
         # L'altra struttura non e' stata toccata.
         assert query_one("SELECT COUNT(*) as c FROM strutture WHERE id = ?",
                          (ambiente['b']['struttura'],))['c'] == 1
+
+
+# --- 3.0.1: modifica di una voce di piano -----------------------------------
+
+def _dati_voce(**sovrascritti):
+    dati = {'nome': 'Verifica di terra (DPR 462)', 'periodicita_mesi': '60',
+            'prossima_scadenza': '2027-03-15', 'giorni_anticipo': '45',
+            'riferimento_normativo': 'DPR 462/01', 'email_extra': '',
+            'note': 'corretta'}
+    dati.update(sovrascritti)
+    return dati
+
+
+def test_modifica_voce_di_piano(client, app, ambiente):
+    with app.app_context():
+        impianto, scad = _impianto_con_piano(ambiente)
+    entra(client, ambiente['a']['email'])
+    client.post(f'/impianti/piano/{scad}/modifica', data=_dati_voce(),
+                follow_redirects=True)
+    with app.app_context():
+        riga = query_one("SELECT * FROM impianti_scadenze WHERE id = ?", (scad,))
+        assert riga['nome'] == 'Verifica di terra (DPR 462)'
+        assert riga['periodicita_mesi'] == 60
+        assert riga['prossima_scadenza'] == '2027-03-15'
+        assert riga['giorni_anticipo'] == 45
+        assert query_one("SELECT 1 FROM log_attivita WHERE entita = 'impianto_scadenza'"
+                         " AND azione = 'modifica'") is not None
+
+
+def test_modifica_voce_di_piano_dati_non_validi_non_scrive(client, app, ambiente):
+    with app.app_context():
+        impianto, scad = _impianto_con_piano(ambiente)
+    entra(client, ambiente['a']['email'])
+    client.post(f'/impianti/piano/{scad}/modifica',
+                data=_dati_voce(periodicita_mesi='0', nome=''),
+                follow_redirects=True)
+    with app.app_context():
+        riga = query_one("SELECT * FROM impianti_scadenze WHERE id = ?", (scad,))
+        assert riga['nome'] == 'Verifica di terra'
+        assert riga['periodicita_mesi'] == 24
+
+
+def test_modifica_voce_di_piano_altrui_404(client, app, ambiente):
+    with app.app_context():
+        impianto, scad = _impianto_con_piano(ambiente)
+    entra(client, ambiente['b']['email'])
+    risposta = client.post(f'/impianti/piano/{scad}/modifica', data=_dati_voce())
+    assert risposta.status_code == 404
+    with app.app_context():
+        riga = query_one("SELECT * FROM impianti_scadenze WHERE id = ?", (scad,))
+        assert riga['nome'] == 'Verifica di terra'
+
+
+def test_dettaglio_mostra_il_modulo_di_modifica_della_voce(client, app, ambiente):
+    with app.app_context():
+        impianto, scad = _impianto_con_piano(ambiente)
+    entra(client, ambiente['a']['email'])
+    html = client.get(f'/impianti/{impianto}').get_data(as_text=True)
+    assert f'/impianti/piano/{scad}/modifica' in html
+    assert 'value="Verifica di terra"' in html
