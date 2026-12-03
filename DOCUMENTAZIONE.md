@@ -761,6 +761,25 @@ Dalla versione 3.0.0 la posta funziona anche con più strutture: chi è autorizz
 
 **Struttura da assegnare o da creare.** Se la struttura non è riconosciuta con sicurezza alta, l'import non viene analizzato e resta visibile solo al superadmin, con la proposta dell'IA: può assegnarlo a una struttura esistente oppure aprire il modulo di nuova struttura già compilato con i dati letti nel documento. Nessuna struttura viene mai creata in automatico.
 
+### Invio da Telegram
+
+Dalla versione 3.1.0 i documenti si possono mandare anche a un bot Telegram, invece che per email. Il bot funziona solo se l'amministratore del server lo ha attivato (vedi la guida di installazione); in caso contrario la sezione "Telegram" di *Il mio account* non offre codici utilizzabili.
+
+**Collegare l'account.** Possono farlo i tecnici, gli admin e i superadmin attivi.
+1. In Custode apri *Il mio account* (dal menu dell'utente in alto) e premi *Collega Telegram*: compare un codice di 8 cifre, valido 10 minuti e utilizzabile una sola volta.
+2. Apri la chat con il bot e scrivi `/collega` seguito dal codice, ad esempio `/collega 12345678`. Il bot risponde "Account collegato".
+3. Dopo 5 codici errati in un'ora il bot smette di rispondere ai tentativi per un po'.
+
+Per togliere il collegamento scrivi `/scollega` al bot, oppure premi *Scollega* in *Il mio account*. Un admin lo toglie anche dalla scheda di un utente della sua struttura, il superadmin dalla scheda del tecnico. `/aiuto` mostra le istruzioni.
+
+**Cosa mandare.** Inventari, verbali di manutenzione e verifiche elettriche in PDF, Excel o CSV, **come file e non come foto**. Al massimo 10 file per volta e 20 MB ciascuno (limite di Telegram per i bot). I file mandati a distanza di pochi secondi l'uno dall'altro sono trattati come un unico invio.
+
+**Che cosa succede.** Il bot risponde "Ricevuti N file, analisi in corso" e poi elabora i file con le stesse regole dell'import da email: riconoscimento di struttura, divisione e tipo, file già ricevuti saltati, conferma automatica solo se non ci sono anomalie, altrimenti anteprima in attesa di revisione. Valgono i tuoi permessi: puoi importare solo nelle strutture e divisioni che ti sono assegnate.
+
+**Bottoni.** Se struttura o divisione non sono certe, il bot chiede a quale appartiene il file e mostra un bottone per ogni scelta possibile. Il bottone *Altro* lascia la decisione all'amministratore. Una scelta vale una volta sola: se non è più valida il bot lo dice.
+
+**Esito.** In chat ricevi una riga per file: importato (con struttura, divisione e conteggi), in revisione, già ricevuto, oppure non elaborato. Il bot non mostra i motivi dettagliati né le anomalie, che restano nell'anteprima dell'import in Custode; mostra invece, come nell'email, gli apparecchi della divisione non presenti nell'inventario. Un'analisi in attesa dell'inventario (verifiche) ti risponde a parte quando si conclude. I superadmin ricevono per email lo stesso riepilogo degli import da email, con "Canale: Telegram", e l'anteprima dell'import mostra il canale. L'annullamento entro 7 giorni funziona come per le email.
+
 ### Configurazione IMAP
 
 Da *Amministrazione > Config Email*:
@@ -1585,5 +1604,5 @@ venv\Scripts\python seed.py
 
 ---
 
-*Documentazione MedInventory v3.0.3*
+*Documentazione MedInventory v3.1.0*
 *Studio Bergamaschi*

@@ -6,6 +6,43 @@ Versioning basato su [Semantic Versioning](https://semver.org/lang/it/).
 
 ---
 
+## [3.1.0] - 2026-12-03
+
+### Aggiunto
+- Bot Telegram per l'invio dei documenti. Tecnici, admin e superadmin
+  collegano il proprio account al bot e gli mandano PDF, Excel e CSV come file
+  (al massimo 10 per volta, 20 MB ciascuno): l'analisi e le regole di conferma
+  sono quelle dell'import da email, l'esito per ciascun file torna in chat.
+  Quando la struttura o la divisione non sono certe, il bot chiede con dei
+  bottoni (con "Altro" la destinazione la assegna l'amministratore).
+- Collegamento con codice. Da "Il mio account" (`/account`) si genera un codice
+  di 8 cifre, monouso e valido 10 minuti, da scrivere al bot con
+  `/collega <codice>`; `/scollega` e il pulsante nella pagina tolgono il
+  collegamento, che l'admin toglie anche dalla scheda utente e il superadmin
+  da quella del tecnico.
+- Pagina "Il mio account", raggiungibile da tutti gli utenti.
+- Il canale di provenienza (Telegram) compare nell'anteprima dell'import e nel
+  riepilogo ai superadmin.
+- Riga "Bot Telegram" nello "Stato del sistema" e controllo `controllo_telegram`
+  nella diagnosi (avviso se il bot non risponde).
+- `configura.sh telegram` e `telegram-off`: il token del bot sta nel segreto
+  Podman `custode-telegram-token` e raggiunge `custode-web` con un drop-in,
+  mai nel file `custode-web.container`.
+- Nuovi moduli `telegram_api.py`, `telegram_collegamento.py`,
+  `telegram_logica.py`, `telegram_bot.py` e `schema_telegram.py`; il cuore
+  dell'import da email e' ora condiviso con il bot (`import_email.py`).
+
+### Modificato
+- Schema 310: solo colonne, `utenti.telegram_id` (univoco), `telegram_collegato_il`,
+  `telegram_codice_hash`, `telegram_codice_scade` e `import_history.canale`.
+  `schema.sql` non dichiara piu' `PRAGMA user_version`: lo alza solo
+  `apply_schema_updates()`.
+- L'oggetto del riepilogo ai superadmin dice "Import da Telegram" o "Import da
+  email" secondo il canale.
+- Le colonne Telegram non sono copiate da `importa_installazione.py`.
+
+---
+
 ## [3.0.3] - 2026-12-03
 
 ### Aggiunto

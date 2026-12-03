@@ -37,6 +37,8 @@ Senza argomenti `configura.sh` apre un menu. Con un sottocomando esegue direttam
 | `importa <cartella>` | copia lo stato di un'installazione esistente |
 | `token` | token del tunnel Cloudflare, nel secret di Podman |
 | `tunnel-off` | spegne il tunnel e ne rimuove l'unit |
+| `telegram` | token del bot Telegram, nel segreto di Podman, e installazione del drop-in |
+| `telegram-off` | spegne il bot Telegram (toglie drop-in e segreto) |
 | `certificato` | certificato HTTPS per la LAN |
 | `avvia` | avvia il pod (unico punto di avvio) |
 | `stato` | stato di unit, container, secret, certificato, porta LAN 8443 |
@@ -149,6 +151,18 @@ La vecchia cartella non viene modificata né cancellata: resta la base del rollb
    ```
 
 Vale la stessa regola del token: mai i due cloudflared insieme. I dati inseriti nel container dopo la migrazione non tornano da soli nella vecchia installazione: vanno riportati a mano oppure si accetta di perderli. Per questo il rollback si decide presto.
+
+## Bot Telegram
+
+Opzionale (dalla 3.1.0): permette a tecnici, admin e superadmin di mandare i documenti da importare su Telegram. Senza token il bot non parte e il resto dell'applicazione non cambia.
+
+1. In Telegram, con [@BotFather](https://t.me/BotFather): `/newbot`, nome e username del bot. BotFather risponde con il token.
+2. Sempre con BotFather: `/setjoingroups` e scegli *Disable*, così il bot non può essere aggiunto ai gruppi.
+3. Sull'host: `sudo bash deploy/podman/configura.sh telegram`. Il token si digita a input nascosto, non su una riga di comando né in un file. Lo script lo salva nel segreto Podman `custode-telegram-token`, installa il drop-in `custode-web.container.d/telegram.conf` (la variabile `MEDINVENTORY_TELEGRAM_TOKEN` per `custode-web`) e riavvia l'applicazione se il pod è attivo. Il token non va mai in `custode-web.container`: senza il segreto il container non partirebbe.
+4. Verifica: `sudo bash deploy/podman/configura.sh stato` mostra se il bot è configurato; in Custode, *Amministrazione > Stato del sistema* mostra la riga "Bot Telegram" (attivo come `@username`, in avvio o in errore). Se il token è sbagliato o Telegram non è raggiungibile, la diagnosi segnala un avviso.
+5. Gli utenti si collegano da *Il mio account* (vedi `DOCUMENTAZIONE.md`, "Invio da Telegram").
+
+Il bot interroga Telegram in uscita (polling): non serve aprire nessuna porta né configurare il tunnel. Per spegnerlo: `sudo bash deploy/podman/configura.sh telegram-off` (toglie drop-in e segreto; i collegamenti degli utenti restano nel database). Per cambiare il token basta rilanciare `telegram`. `disinstalla` toglie il drop-in ma conserva il segreto, come per il token del tunnel: si cancella con il comando che `disinstalla` stampa.
 
 ## Tunnel Cloudflare: servizio e CNAME
 
