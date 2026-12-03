@@ -21,7 +21,7 @@ import archivio_recupero
 from auth import (admin_required, superadmin_required,
                   tecnico_o_admin_required, operazione_globale_required)
 from models import (query_one, query_all, execute, log_attivita, get_db,
-                    formatta_token)
+                    formatta_token, transazione)
 from ai_service import (AI_PROVIDERS, AI_PROVIDER_DEFAULTS, PROVIDER_CLOUD,
                         cataloghi_per_pagina, chiave_catalogo, modelli_con_capacita,
                         capacita_modello)
@@ -1950,6 +1950,30 @@ def tecnici():
     return render_template('admin/tecnici.html', tecnici=tecnici_list)
 
 
+def _assegna_strutture_tecnico(tecnico_id, strutture_sel):
+    """Sostituisce le strutture attive assegnate a un tecnico.
+
+    Il modulo elenca solo le strutture attive: quelle disattivate restano
+    assegnate, altrimenti un salvataggio qualunque le toglierebbe senza che
+    nessuno lo abbia chiesto. Id non numerici o di strutture non attive si
+    scartano. Una transazione sola: da queste righe dipende anche quali mail
+    del tecnico l'import automatico accetta.
+    """
+    attive = {r['id'] for r in query_all("SELECT id FROM strutture WHERE attiva = 1")}
+    scelte = set()
+    for sid in strutture_sel:
+        try:
+            scelte.add(int(sid))
+        except (TypeError, ValueError):
+            continue
+    with transazione():
+        execute("DELETE FROM tecnici_strutture WHERE tecnico_id = ? AND struttura_id IN"
+                " (SELECT id FROM strutture WHERE attiva = 1)", (tecnico_id,))
+        for sid in sorted(scelte & attive):
+            execute("INSERT INTO tecnici_strutture (tecnico_id, struttura_id) VALUES (?, ?)",
+                    (tecnico_id, sid))
+
+
 @admin_bp.route('/tecnici/nuovo', methods=['GET', 'POST'])
 @superadmin_required
 def tecnico_nuovo():
@@ -2005,14 +2029,7 @@ def tecnico_nuovo():
                                strutture=strutture, strutture_assegnate=strutture_sel)
     tecnico_id = cursor.lastrowid
 
-    for sid in strutture_sel:
-        try:
-            execute(
-                "INSERT INTO tecnici_strutture (tecnico_id, struttura_id) VALUES (?, ?)",
-                (tecnico_id, int(sid))
-            )
-        except Exception:
-            pass
+    _assegna_strutture_tecnico(tecnico_id, strutture_sel)
 
     # Un tecnico non appartiene a una singola struttura: voce globale.
     log_attivita(g.user['id'], 'creazione', 'utenti', tecnico_id,
@@ -2081,15 +2098,7 @@ def tecnico_modifica(id):
             (nome, cognome, email, id)
         )
 
-    execute("DELETE FROM tecnici_strutture WHERE tecnico_id = ?", (id,))
-    for sid in strutture_sel:
-        try:
-            execute(
-                "INSERT INTO tecnici_strutture (tecnico_id, struttura_id) VALUES (?, ?)",
-                (id, int(sid))
-            )
-        except Exception:
-            pass
+    _assegna_strutture_tecnico(id, strutture_sel)
 
     log_attivita(g.user['id'], 'modifica', 'utenti', id,
                  f"Tecnico modificato: {nome} {cognome}", request.remote_addr,

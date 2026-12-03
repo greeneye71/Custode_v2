@@ -750,3 +750,49 @@ def test_utente_reset_password_rifiuta_un_tecnico(client, app, dati):
         dopo = query_one("SELECT password_hash FROM utenti WHERE id=?",
                          (dati['tec'],))['password_hash']
     assert dopo == prima
+
+
+# --- 3.0.1: strutture assegnate a un tecnico --------------------------------
+
+def _strutture_del_tecnico(app, tecnico_id):
+    from models import query_all
+    with app.app_context():
+        return sorted(r['struttura_id'] for r in query_all(
+            "SELECT struttura_id FROM tecnici_strutture WHERE tecnico_id=?", (tecnico_id,)))
+
+
+def _modifica_tecnico(client, tecnico_id, strutture):
+    return client.post(f'/admin/tecnici/{tecnico_id}/modifica', data={
+        'nome': 'T', 'cognome': 'T', 'email': 'tec@x.it', 'strutture': strutture},
+        follow_redirects=True)
+
+
+def test_tecnico_modifica_ignora_id_non_validi(client, app, dati):
+    entra(client, 'super@x.it')
+    _modifica_tecnico(client, dati['tec'], [str(dati['a']), 'abc', '999999'])
+    assert _strutture_del_tecnico(app, dati['tec']) == [dati['a']]
+
+
+def test_tecnico_modifica_conserva_le_strutture_disattivate(client, app, dati):
+    """Il modulo mostra solo le strutture attive: salvarlo non deve togliere
+    al tecnico quelle disattivate, che tornerebbero sue alla riattivazione."""
+    from models import execute
+    with app.app_context():
+        spenta = execute("INSERT INTO strutture (nome,codice,attiva)"
+                         " VALUES ('Spenta','SP',0)").lastrowid
+        execute("INSERT INTO tecnici_strutture (tecnico_id, struttura_id) VALUES (?, ?)",
+                (dati['tec'], spenta))
+    entra(client, 'super@x.it')
+    _modifica_tecnico(client, dati['tec'], [str(dati['a'])])
+    assert _strutture_del_tecnico(app, dati['tec']) == sorted([dati['a'], spenta])
+
+
+def test_tecnico_nuovo_assegna_solo_strutture_attive_esistenti(client, app, dati):
+    from models import query_one
+    entra(client, 'super@x.it')
+    client.post('/admin/tecnici/nuovo', data={
+        'nome': 'N', 'cognome': 'N', 'email': 'nuovo@x.it', 'password': 'Passw0rd!',
+        'strutture': [str(dati['a']), 'x', '424242']}, follow_redirects=True)
+    with app.app_context():
+        nuovo = query_one("SELECT id FROM utenti WHERE email='nuovo@x.it'")['id']
+    assert _strutture_del_tecnico(app, nuovo) == [dati['a']]
