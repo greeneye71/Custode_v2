@@ -416,3 +416,79 @@ def test_riprova_lascia_il_messaggio_non_letto(app, amb, ia, invii, monkeypatch)
     monkeypatch.setattr(email_monitor.imaplib, 'IMAP4_SSL', lambda *a, **k: casella)
     email_monitor.check_all_emails(app)
     assert casella.letti == [] and _n_import(app) == 0
+
+
+def test_single_struttura_chiave_solo_nella_struttura_importa(app, amb, ia, invii):
+    """La chiave IA solo in strutture_config basta, come al cancello della casella."""
+    from import_email import FATTO
+    from models import execute, set_struttura_config
+    app.config['APP_CONFIG']['default_anthropic_api_key'] = ''
+    app.config['APP_CONFIG'].pop('anthropic_api_key', None)
+    with app.app_context():
+        set_struttura_config(amb['alfa'], 'anthropic_api_key', 'chiave-di-struttura-test')
+        execute("INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,struttura_id,"
+                "primo_accesso) VALUES ('admin@alfa.it','x','Ada','Admin','admin',?,0)",
+                (amb['alfa'],))
+    ia.predefinito = _ric(amb, 'inventario')
+    casella = CasellaFinta({b'1': _messaggio('admin@alfa.it', [('a.csv', _csv(1))])})
+    assert _elabora(app, casella, b'1', struttura_fissa=amb['alfa']) == FATTO
+    assert _q(app, "SELECT struttura_id FROM import_history") == [
+        {'struttura_id': amb['alfa']}]
+
+
+def _rimbalzo(**intestazioni):
+    msg = EmailMessage()
+    msg['From'] = intestazioni.pop('da', 'MAILER-DAEMON@posta.it')
+    msg['To'] = 'import@custode.it'
+    msg['Subject'] = 'Undelivered Mail Returned to Sender'
+    for nome, valore in intestazioni.items():
+        msg[nome.replace('_', '-')] = valore
+    msg.set_content('Consegna non riuscita.')
+    msg.add_attachment(_csv(7), maintype='application', subtype='octet-stream',
+                       filename='a.csv')
+    return msg.as_bytes()
+
+
+@pytest.mark.parametrize('intestazioni', [
+    {},
+    {'da': 'postmaster@posta.it'},
+    {'da': 'ignoto@altrove.it', 'Auto_Submitted': 'auto-replied'},
+    {'da': 'ignoto@altrove.it', 'Return_Path': '<>'},
+    {'da': 'ignoto@altrove.it', 'X_Autoreply': 'yes'},
+    {'da': 'ignoto@altrove.it', 'X_Autorespond': 'yes'},
+    {'da': 'ignoto@altrove.it', 'Precedence': 'bulk'},
+    {'da': 'ignoto@altrove.it', 'Precedence': 'auto_reply'},
+])
+def test_messaggio_automatico_non_produce_riepilogo(app, amb, ia, invii, intestazioni):
+    """Un rimbalzo del riepilogo non deve generare un altro riepilogo (ciclo di posta)."""
+    from import_email import FATTO
+    casella = CasellaFinta({b'1': _rimbalzo(**intestazioni)})
+    assert _elabora(app, casella, b'1') == FATTO
+    assert invii == [] and _n_import(app) == 0 and ia.riconoscimenti == 0
+    log = _q(app, "SELECT * FROM log_attivita WHERE azione = 'email_mittente_rifiutato'")
+    assert len(log) == 1
+
+
+def test_auto_submitted_no_resta_un_messaggio_normale(app, amb, ia, invii):
+    from import_email import FATTO
+    casella = CasellaFinta({b'1': _rimbalzo(da='ignoto@altrove.it', Auto_Submitted='no')})
+    assert _elabora(app, casella, b'1') == FATTO
+    assert [d for d, _, _ in invii] == ['sa@x.it']
+
+
+def test_mittente_sconosciuto_senza_allegati_non_produce_riepilogo(app, amb, ia, invii):
+    from import_email import FATTO
+    casella = CasellaFinta({b'1': _messaggio('ignoto@altrove.it', [])})
+    assert _elabora(app, casella, b'1') == FATTO
+    assert invii == []
+    log = _q(app, "SELECT * FROM log_attivita WHERE azione = 'email_mittente_rifiutato'")
+    assert len(log) == 1 and 'ignoto@altrove.it' in log[0]['dettagli']
+
+
+def test_mittente_sconosciuto_con_solo_allegati_non_importabili_non_produce_riepilogo(
+        app, amb, ia, invii):
+    from import_email import FATTO
+    casella = CasellaFinta({b'1': _messaggio('ignoto@altrove.it',
+                                             [('note.txt', b'testo qualsiasi')])})
+    assert _elabora(app, casella, b'1') == FATTO
+    assert invii == []

@@ -23,6 +23,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from email.utils import parseaddr
 
 from flask import current_app
 from werkzeug.datastructures import FileStorage
@@ -79,6 +80,9 @@ class ContestoMessaggio:
     oggetto: str
     indirizzo: str
     app_config: dict
+    # Configurazione IA del riconoscimento: quella di sistema, o quella della
+    # struttura fissa nell'installazione a struttura unica (come il cancello
+    # della casella in email_monitor).
     cfg_sistema: dict
     struttura_fissa: int | None
     uploads_path: str
@@ -118,7 +122,7 @@ def _senza_chiamata(ctx, motivo):
 def riconosci_file(allegato: AllegatoEmail, ctx: ContestoMessaggio) -> FileRiconosciuto:
     """Salva l'allegato in una cartella temporanea e ne riconosce la destinazione.
 
-    Una sola chiamata con la configurazione di sistema. La cartella temporanea
+    Una sola chiamata con `ctx.cfg_sistema`. La cartella temporanea
     la cancella `importa_file`.
     """
     cartella = tempfile.mkdtemp(prefix='custode_email_')
@@ -521,6 +525,31 @@ def gia_ricevuto(hash_sha256: str, mittente: Mittente, struttura_ids: list[int])
     return riga is not None
 
 
+_AUTO_PRECEDENZE = {'bulk', 'junk', 'auto_reply'}
+_AUTO_MITTENTI = {'mailer-daemon', 'postmaster'}
+
+
+def messaggio_automatico(msg) -> bool:
+    """Rimbalzo, risposta automatica o invio di massa (RFC 3834 e consuetudini).
+
+    A un messaggio cosi' non si risponde con un riepilogo: se il destinatario
+    del riepilogo rimbalza, il rimbalzo tornerebbe nella casella e
+    produrrebbe un altro riepilogo, all'infinito.
+    """
+    auto = str(msg.get('Auto-Submitted') or '').split(';')[0].strip().lower()
+    if auto and auto != 'no':
+        return True
+    return_path = msg.get('Return-Path')
+    if return_path is not None and str(return_path).strip() in ('', '<>'):
+        return True
+    locale = parseaddr(str(msg.get('From') or ''))[1].split('@')[0].strip().lower()
+    if locale in _AUTO_MITTENTI:
+        return True
+    if msg.get('X-Autoreply') is not None or msg.get('X-Autorespond') is not None:
+        return True
+    return str(msg.get('Precedence') or '').strip().lower() in _AUTO_PRECEDENZE
+
+
 def _pulisci(riconosciuti):
     for fr in riconosciuti:
         shutil.rmtree(os.path.dirname(fr.percorso_tmp), ignore_errors=True)
@@ -551,17 +580,31 @@ def elabora_messaggio(mail, msg_id, app_config: dict,
             if struttura_fissa is not None:
                 return VECCHIO_FLUSSO
             mostrato = indirizzo or '(indirizzo illeggibile)'
+            # Riepilogo ai superadmin solo se c'era qualcosa da importare e il
+            # messaggio non e' automatico: niente cicli di rimbalzi, niente
+            # mail per ogni messaggio senza allegati.
+            if messaggio_automatico(msg):
+                avvisa, nota = False, ' (messaggio automatico)'
+            else:
+                avvisa = bool(prepara_allegati(msg)[0])
+                nota = '' if avvisa else ' (nessun allegato importabile)'
             log_attivita(None, 'email_mittente_rifiutato', 'email', None,
-                         f"{mostrato}: {oggetto}", struttura_id=None)
-            invia_riepiloghi(app_config, conn, RiepilogoMessaggio(
-                mostrato, None, oggetto, ricevuto_il, [], rifiutato=True), None)
+                         f"{mostrato}: {oggetto}{nota}", struttura_id=None)
+            if avvisa:
+                invia_riepiloghi(app_config, conn, RiepilogoMessaggio(
+                    mostrato, None, oggetto, ricevuto_il, [], rifiutato=True), None)
             return FATTO
 
-        cfg_sistema = ai_service.get_ai_config(struttura_id=None, config=app_config)
+        # Struttura unica: la configurazione della struttura, la stessa che
+        # email_monitor ha controllato per aprire la casella. Con quella di
+        # sistema una chiave messa solo in strutture_config lascerebbe ogni
+        # messaggio non letto per sempre.
+        cfg_sistema = ai_service.get_ai_config(struttura_id=struttura_fissa,
+                                               config=app_config)
         ok, errore = ai_service.check_ai_configured(cfg_ia=cfg_sistema, uso='email')
         if not ok:
-            logger.info("Messaggio %s rimandato, IA di sistema non pronta: %s",
-                        msg_id, errore)
+            logger.warning("Messaggio %s rimandato, IA del riconoscimento non pronta: %s",
+                           msg_id, errore)
             return RIPROVA
 
         ctx = ContestoMessaggio(
@@ -801,10 +844,17 @@ def _in_anteprima(rec, nota, ric):
             "errori_dettaglio = ? WHERE id = ?", (nota, rec['id']))
     log_attivita(None, 'import_attesa_chiusa', 'import_history', rec['id'], nota,
                  struttura_id=rec['struttura_id'])
-    fresco = query_one("SELECT * FROM import_history WHERE id = ?", (rec['id'],))
+    try:
+        fresco = query_one("SELECT * FROM import_history WHERE id = ?", (rec['id'],))
+        anomalie = [x.testo for x in anomalie_bloccanti(fresco, ric)]
+    except Exception as e:
+        # L'attesa e' gia' chiusa: il riepilogo parte comunque, senza anomalie.
+        logger.error("Anomalie dell'import %s non calcolate: %s", rec['id'],
+                     type(e).__name__)
+        anomalie = []
     return VoceFile(rec['filename'], 'da_confermare', import_id=rec['id'],
                     tipo=rec['tipo_import'], motivo=ric.motivo, nota=nota,
-                    anomalie=[x.testo for x in anomalie_bloccanti(fresco, ric)])
+                    anomalie=anomalie)
 
 
 def _risolvi_attesa(rec, conn, app_config, limite):
@@ -844,6 +894,23 @@ def _risolvi_attesa(rec, conn, app_config, limite):
     return None
 
 
+def _scadenza_dopo_errore(rec, limite):
+    """Un errore che si ripete a ogni giro non deve saltare anche la scadenza.
+
+    Passate le 24 ore l'import va comunque in anteprima, una volta sola (poi
+    non e' piu' in attesa), e parte il riepilogo "da confermare".
+    """
+    if rec['attesa_inventario_fino'] > limite:
+        return None
+    try:
+        return _in_anteprima(rec, _NOTA_ATTESA_SCADUTA,
+                             Riconoscimento.da_json(rec['riconoscimento']))
+    except Exception as e:
+        logger.error("Attesa scaduta dell'import %s non chiusa: %s",
+                     rec['id'], type(e).__name__)
+        return None
+
+
 def controlla_attese(app_config: dict, adesso: datetime | None = None) -> list[RiepilogoMessaggio]:
     """Riprende le verifiche in attesa dell'inventario (richiede il contesto app).
 
@@ -868,7 +935,7 @@ def controlla_attese(app_config: dict, adesso: datetime | None = None) -> list[R
             except Exception as e:
                 logger.error("Attesa dell'import %s non controllata: %s",
                              rec['id'], type(e).__name__)
-                continue
+                voce = _scadenza_dopo_errore(rec, limite)
             if voce is None:
                 continue
             mittente = trova_mittente(conn, rec['email_from'])

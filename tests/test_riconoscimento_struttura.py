@@ -281,3 +281,27 @@ def test_da_json_illeggibile_e_tutto_basso():
         r = Riconoscimento.da_json(testo)
         assert r.sicurezza_struttura == 'bassa' and r.sicurezza_divisione == 'bassa'
         assert r.struttura_id is None
+
+
+def _per_beta(conn, per_super):
+    return [s for s in per_super if s.id == conn.beta]
+
+
+def test_struttura_fissa_resta_se_il_modello_fallisce(conn, per_super):
+    """Struttura unica: un errore del modello non manda il file tra i 'da assegnare'."""
+    def esplode(s, t):
+        raise RuntimeError('https://api?key=SEGRETA')
+    r = riconosci('f.csv', 'ogg', 'testo', _per_beta(conn, per_super), esplode,
+                  struttura_fissa=conn.beta)
+    assert (r.struttura_id, r.sicurezza_struttura) == (conn.beta, 'alta')
+    assert r.divisione_id == conn.d_beta
+    assert 'RuntimeError' in r.motivo and 'SEGRETA' not in r.motivo
+
+
+@pytest.mark.parametrize('risposta', ['Non lo so', '[1, 2]', ''])
+def test_struttura_fissa_resta_se_la_risposta_e_illeggibile(conn, per_super, risposta):
+    r = interpreta_risposta(risposta, _per_beta(conn, per_super), struttura_fissa=conn.beta)
+    assert (r.struttura_id, r.sicurezza_struttura) == (conn.beta, 'alta')
+    assert r.divisione_id == conn.d_beta
+    assert 'non leggibile' in r.motivo
+    assert r.tipo is None

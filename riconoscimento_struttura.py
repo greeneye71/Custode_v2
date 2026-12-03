@@ -218,15 +218,29 @@ def componi_richiesta(nome_file, oggetto, intestazione, perimetro):
     )
 
 
+def _degradato(motivo, perimetro, struttura_fissa):
+    """Riconoscimento senza una risposta utile del modello.
+
+    Con la struttura fissa (installazione a struttura unica) la struttura resta
+    quella: un errore del modello non deve mandare il file tra i "da assegnare",
+    che vede solo un superadmin. La divisione segue la regola della divisione unica.
+    """
+    if struttura_fissa is None:
+        return Riconoscimento.basso(motivo)
+    ric = interpreta_risposta('{}', perimetro, struttura_fissa)
+    ric.motivo = _testo(motivo + (f'; {ric.motivo}' if ric.motivo else ''), MAX_MOTIVO)
+    return ric
+
+
 def interpreta_risposta(testo, perimetro, struttura_fissa=None):
     """Valida la risposta del modello contro il perimetro. Mai fidarsi di un id."""
     try:
         import ai_service  # lazy: porta httpx e la configurazione, non Flask
         dati = ai_service._parse_json_response(testo, array=False)
     except Exception:
-        return Riconoscimento.basso('Risposta del modello non leggibile')
+        dati = None
     if not isinstance(dati, dict):
-        return Riconoscimento.basso('Risposta del modello non leggibile')
+        return _degradato('Risposta del modello non leggibile', perimetro, struttura_fissa)
 
     note = []
     per_id = {s.id: s for s in perimetro}
@@ -276,7 +290,9 @@ def interpreta_risposta(testo, perimetro, struttura_fissa=None):
 
 def riconosci(nome_file, oggetto, intestazione, perimetro,
               chiama: Callable[[str, str], str], struttura_fissa=None):
-    """Una chiamata al modello per file; qualunque errore => sicurezza `bassa`.
+    """Una chiamata al modello per file; qualunque errore => sicurezza `bassa`
+    (con la struttura fissa resta quella, e la divisione segue la regola della
+    divisione unica).
 
     Del messaggio dell'eccezione non si riporta nulla: puo' contenere URL o chiavi.
     """
@@ -287,4 +303,5 @@ def riconosci(nome_file, oggetto, intestazione, perimetro,
                           componi_richiesta(nome_file, oggetto, intestazione, perimetro))
         return interpreta_risposta(risposta, perimetro, struttura_fissa)
     except Exception as e:
-        return Riconoscimento.basso(f'Riconoscimento non riuscito: {type(e).__name__}')
+        return _degradato(f'Riconoscimento non riuscito: {type(e).__name__}',
+                          perimetro, struttura_fissa)

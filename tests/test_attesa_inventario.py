@@ -259,3 +259,22 @@ def test_un_errore_di_controlla_attese_non_ferma_lo_scheduler(app, monkeypatch):
         raise RuntimeError('boom')
     monkeypatch.setattr(import_email, 'controlla_attese', _esplode)
     BackgroundScheduler(app)._check_emails()
+
+
+def test_errore_persistente_non_salta_la_scadenza(app, amb, invii, monkeypatch):
+    """Un'eccezione a ogni giro non deve lasciare l'import in attesa per sempre."""
+    attesa = _attesa(app, amb)
+
+    def _esplode(rec):
+        raise RuntimeError('guasto persistente')
+    monkeypatch.setattr(import_email, '_inventario_arrivato', _esplode)
+    assert _lancia(app, amb, 1) == [] and invii == []
+    assert _rec(app, attesa)['stato'] == 'pending'
+
+    riepiloghi = _lancia(app, amb, 25)
+    rec = _rec(app, attesa)
+    assert (rec['stato'], rec['attesa_inventario_fino']) == ('completed', None)
+    assert '24 ore' in rec['errori_dettaglio']
+    assert [v.esito for v in riepiloghi[0].voci] == ['da_confermare']
+    assert len(invii) == 1
+    assert _lancia(app, amb, 26) == [] and len(invii) == 1
