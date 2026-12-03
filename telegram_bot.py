@@ -407,6 +407,10 @@ class Bot:
             return self._scelta_non_valida(callback_id, chat_id)
 
         if scelta.tipo == 'x':
+            # "Altro" vale solo per un import che aspetta ancora la scelta e
+            # che non ha gia' una scelta in coda: se no il log mentirebbe.
+            if not self._aspetta_scelta(rec) or self._scelta_in_coda(scelta.import_id):
+                return self._scelta_non_valida(callback_id, chat_id)
             self._rispondi(callback_id)
             self._togli_tastiera(chat_id, message_id)
             self._invia(chat_id, TESTO_ALTRO)
@@ -448,11 +452,35 @@ class Bot:
         conn = _connessione(self.app)
         try:
             return conn.execute(
-                "SELECT id, filename, struttura_id FROM import_history "
+                "SELECT * FROM import_history "
                 "WHERE id = ? AND imported_by = ? AND canale = 'telegram'",
                 (import_id, utente_id)).fetchone()
         finally:
             conn.close()
+
+    def _aspetta_scelta(self, rec) -> bool:
+        """L'import aspetta ancora il mittente: da assegnare (ancora fermo,
+        non annullato) o inventario in attesa della divisione (`import_email`)."""
+        from import_email import _in_attesa_divisione
+        if rec['annullato_il'] is not None:
+            return False
+        if rec['struttura_id'] is None:
+            return rec['stato'] == 'pending' and rec['completed_at'] is None
+        with self.app.app_context():
+            return _in_attesa_divisione(rec)
+
+    def _scelta_in_coda(self, import_id: int) -> bool:
+        with self._condizione:
+            return any(isinstance(l, _LavoroScelta) and l.callback.import_id == import_id
+                       for l in self._coda)
+
+    def _passo(self, nome: str, funzione, *args) -> None:
+        """Un passo finale indipendente dagli altri: un errore si registra
+        (solo il tipo) e non ferma i passi dopo, ne' contraddice l'esito gia' mandato."""
+        try:
+            funzione(*args)
+        except Exception as e:  # noqa: BLE001
+            logger.error("Bot Telegram: %s non riuscito (%s)", nome, type(e).__name__)
 
     def _scelta_non_valida(self, callback_id, chat_id: int) -> bool:
         self._rispondi(callback_id, TESTO_SCELTA_NON_VALIDA)
@@ -684,9 +712,12 @@ class Bot:
                     return
 
                 finali = _unisci(lavoro.concluse, voci)
-                self._esito_in_chat(conn, invio.chat_id, finali)
-                self._chiedi_scelte(conn, invio, mittente, ctx, finali)
-                self._riepilogo(conn, mittente, lavoro.ricevuto_il, finali)
+                # Prima il riepilogo: un errore in chat o nei bottoni non deve
+                # perderlo, neanche per i file conclusi ai giri precedenti.
+                self._passo('riepilogo', self._riepilogo, conn, mittente,
+                            lavoro.ricevuto_il, finali)
+                self._passo('esito in chat', self._esito_in_chat, conn, invio.chat_id, finali)
+                self._passo('bottoni', self._chiedi_scelte, conn, invio, mittente, ctx, finali)
                 self.registro.concludi(lavoro.update_ids())
             finally:
                 conn.close()
@@ -695,9 +726,11 @@ class Bot:
         """Invio fermato dopo una coda piena: le voci gia' concluse hanno il loro
         esito e il riepilogo ai superadmin; poi gli aggiornamenti si concludono."""
         if lavoro.concluse and lavoro.mittente is not None:
+            self._passo('riepilogo', self._riepilogo, conn, lavoro.mittente,
+                        lavoro.ricevuto_il, lavoro.concluse)
             if in_chat:
-                self._esito_in_chat(conn, lavoro.invio.chat_id, lavoro.concluse)
-            self._riepilogo(conn, lavoro.mittente, lavoro.ricevuto_il, lavoro.concluse)
+                self._passo('esito in chat', self._esito_in_chat, conn,
+                            lavoro.invio.chat_id, lavoro.concluse)
         self.registro.concludi(lavoro.update_ids())
 
     def _esito_in_chat(self, conn, chat_id: int, voci: list) -> None:
@@ -794,9 +827,10 @@ class Bot:
                     self.accoda(lavoro)
                     return
 
+                self._passo('riepilogo', self._riepilogo, conn, mittente,
+                            lavoro.ricevuto_il, [voce])
                 self._togli_tastiera(lavoro.chat_id, lavoro.message_id)
-                self._esito_in_chat(conn, lavoro.chat_id, [voce])
-                self._riepilogo(conn, mittente, lavoro.ricevuto_il, [voce])
+                self._passo('esito in chat', self._esito_in_chat, conn, lavoro.chat_id, [voce])
                 self.registro.concludi(lavoro.update_ids())
             finally:
                 conn.close()

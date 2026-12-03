@@ -551,6 +551,97 @@ def test_altro_lascia_al_superadmin(bot, api, app, amb, ia, invii, orologio):
     assert bot.lavora_una_volta() is False and bot.registro.offset() == 51
 
 
+def _log_altro(app):
+    return _sql(app, "SELECT * FROM log_attivita WHERE azione = 'telegram_scelta_altro'")
+
+
+def test_altro_registra_il_log(bot, api, app, amb, ia, invii, orologio):
+    iid = _da_assegnare(bot, api, amb, ia, orologio)
+    _premi(bot, 50, codifica_altro(iid))
+    assert [r['entita_id'] for r in _log_altro(app)] == [iid]
+
+
+def test_altro_dopo_la_conferma_non_valido(bot, api, app, amb, ia, invii, orologio):
+    ia.predefinito = _ric(amb)
+    _manda(bot, api, orologio, [('inv.csv', CSV)])
+    assert bot.lavora_una_volta()
+    iid = _ultimo_import(app)['id']
+    prima = _rec(app, iid)
+    assert prima['completed_at'] is not None
+    _premi(bot, 50, codifica_altro(iid))
+    assert api.inviati[-1][1] == TESTO_SCELTA_NON_VALIDA
+    assert api.tastiere_rimosse == [] and _log_altro(app) == []
+    assert _rec(app, iid) == prima
+
+
+def test_altro_dopo_una_scelta_applicata_non_valido(bot, api, app, amb, ia, invii,
+                                                   orologio):
+    iid = _da_assegnare(bot, api, amb, ia, orologio)
+    _premi(bot, 50, codifica_divisione(iid, amb['alfa'], amb['a1']))
+    assert bot.lavora_una_volta()
+    prima = _rec(app, iid)
+    _premi(bot, 51, codifica_altro(iid))
+    assert api.inviati[-1][1] == TESTO_SCELTA_NON_VALIDA
+    assert _log_altro(app) == [] and _rec(app, iid) == prima
+
+
+def test_altro_con_una_scelta_in_coda_non_valido(bot, api, app, amb, ia, invii, orologio):
+    iid = _da_assegnare(bot, api, amb, ia, orologio)
+    _premi(bot, 50, codifica_divisione(iid, amb['alfa'], amb['a1']))
+    _premi(bot, 51, codifica_altro(iid))
+    assert api.inviati[-1][1] == TESTO_SCELTA_NON_VALIDA and _log_altro(app) == []
+    assert bot.lavora_una_volta()
+    assert 'inv.csv: importato in Ospedale Alfa / A1' in api.inviati[-1][1]
+
+
+def test_altro_su_inventario_in_attesa_della_divisione(bot, api, app, amb, ia, invii,
+                                                      orologio):
+    ia.predefinito = _ric(amb, divisione=None)
+    _manda(bot, api, orologio, [('inv.csv', CSV)])
+    assert bot.lavora_una_volta()
+    iid = _ultimo_import(app)['id']
+    _premi(bot, 50, codifica_altro(iid))
+    assert api.inviati[-1][1] == TESTO_ALTRO and len(_log_altro(app)) == 1
+
+
+def test_divisione_di_un_altra_struttura_rifiutata(bot, api, app, amb, ia, invii,
+                                                  orologio):
+    iid = _da_assegnare(bot, api, amb, ia, orologio)
+    prima = _rec(app, iid)
+    _premi(bot, 50, codifica_divisione(iid, amb['alfa'], amb['b1']))
+    assert bot.lavora_una_volta()
+    assert api.inviati[-1][1] == TESTO_SCELTA_NON_VALIDA
+    assert _rec(app, iid) == prima and ia.analisi == []
+
+
+def test_errore_nei_bottoni_non_perde_il_riepilogo(bot, api, app, amb, ia, invii,
+                                                  orologio, monkeypatch, caplog):
+    def _esplode(*a, **k):
+        raise RuntimeError('guasto nei bottoni')
+    monkeypatch.setattr(bot, '_chiedi_scelte', _esplode)
+    ia.predefinito = _ric(amb, sicurezza='media')
+    _manda(bot, api, orologio, [('inv.csv', CSV)])
+    assert bot.lavora_una_volta()
+    assert 'inv.csv: in revisione' in api.inviati[-1][1]
+    assert not any('Errore imprevisto' in t for t in _testi(api))
+    assert len(_riepiloghi(invii)) == 1
+    assert bot.registro.offset() == 11
+    assert 'RuntimeError' in caplog.text and 'guasto nei bottoni' not in caplog.text
+
+
+def test_errore_nell_esito_in_chat_non_perde_il_riepilogo(bot, api, app, amb, ia, invii,
+                                                         orologio, monkeypatch):
+    def _esplode(*a, **k):
+        raise RuntimeError('guasto in chat')
+    monkeypatch.setattr(bot, '_esito_in_chat', _esplode)
+    ia.predefinito = _ric(amb)
+    _manda(bot, api, orologio, [('inv.csv', CSV)])
+    assert bot.lavora_una_volta()
+    assert len(_riepiloghi(invii)) == 1
+    assert not any('Errore imprevisto' in t for t in _testi(api))
+    assert bot.registro.offset() == 11
+
+
 # --- fine attesa, testi ----------------------------------------------------
 
 def test_fine_attesa_esito_in_chat(bot, api, app, amb, ia, invii, orologio, monkeypatch):
