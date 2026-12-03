@@ -6,8 +6,6 @@ Full CRUD: list with filters, create, edit, detail, soft-delete, photo/document 
 import io
 import ipaddress
 import os
-import re
-import time
 from datetime import datetime
 
 from flask import (
@@ -217,7 +215,7 @@ def lista():
 
     # Base filter: hide dismissed unless toggle is on or stato filter explicitly selects them
     if stato and stato != 'tutti':
-        where_clauses = [f"a.stato = ?"]
+        where_clauses = ["a.stato = ?"]
         params = [stato]
     elif mostra_dismessi == '1':
         where_clauses = ["1=1"]

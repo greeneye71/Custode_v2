@@ -276,15 +276,6 @@ def elenca_archivi(archivi_path):
     return archivi
 
 
-def leggi_manifest(percorso):
-    """Manifest di un archivio, o None se non c'e' o non si legge."""
-    try:
-        with zipfile.ZipFile(percorso) as zip_file:
-            return json.loads(zip_file.read(NOME_MANIFEST).decode('utf-8'))
-    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
-        return None
-
-
 def verifica_archivio(percorso):
     """Ricontrolla un archivio e ritorna la lista dei problemi (vuota se va bene).
 

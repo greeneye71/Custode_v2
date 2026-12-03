@@ -12,8 +12,8 @@ from collections import namedtuple
 
 Coppia = namedtuple('Coppia', 'a b criterio')
 
-# Dal piu' forte al piu' debole: l'ordine e' significativo, _criterio_coppia
-# restituisce il primo che si applica.
+# Dal piu' forte al piu' debole: l'ordine e' significativo,
+# _criterio_coppia_normalizzate restituisce il primo che si applica.
 CRITERI = {
     'matricola_equivalente': 'matricola identica a meno di trattini e maiuscole',
     'matricola_contenuta': 'una matricola e\' contenuta nell\'altra',
@@ -55,14 +55,10 @@ def _differisce_di_un_carattere(a, b):
     return False
 
 
-def _criterio_coppia(a, b):
-    """Il criterio piu' forte che si applica a due righe, o None."""
-    return _criterio_coppia_normalizzate(
-        a, b, normalizza_matricola(a.get('matricola')), normalizza_matricola(b.get('matricola')))
-
-
 def _criterio_coppia_normalizzate(a, b, ma, mb):
-    """Come _criterio_coppia, ma con le matricole gia' normalizzate dal
+    """Il criterio piu' forte che si applica a due righe, o None.
+
+    Le matricole arrivano gia' normalizzate dal
     chiamante: candidati_duplicati le calcola una sola volta per riga invece
     che due volte per ogni coppia in cui la riga compare."""
     if not ma or not mb:

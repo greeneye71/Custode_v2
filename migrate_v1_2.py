@@ -246,10 +246,10 @@ def migrate(db_path):
 
         conn.close()
 
-        print(f"\nMigrazione completata con successo!")
+        print("\nMigrazione completata con successo!")
         print(f"  Record migrati:  {migrated}/{total}")
         print(f"  Backup salvato:  {backup_path}")
-        print(f"  Integrity check: OK")
+        print("  Integrity check: OK")
         return True
 
     except Exception as e:

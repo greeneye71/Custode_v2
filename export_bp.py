@@ -4,7 +4,7 @@ Routes for exporting data to Excel and PDF.
 """
 
 from flask import (
-    Blueprint, request, g, current_app, send_file
+    Blueprint, g, current_app, send_file
 )
 
 from auth import login_required

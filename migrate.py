@@ -12,7 +12,6 @@ Uso:
 
 import argparse
 import json
-import logging
 import os
 import percorsi
 import re
@@ -408,7 +407,7 @@ def _apply_v1_3(conn, config):
         base_dir = percorsi.radice()
         verbali_dir = os.path.join(base_dir, 'uploads', 'verbali')
         os.makedirs(verbali_dir, exist_ok=True)
-        ok(f'  directory uploads/verbali creata')
+        ok('  directory uploads/verbali creata')
     else:
         skip('  verbale_path già presente in manutenzioni')
 
@@ -748,8 +747,7 @@ def _apply_v2_0(conn, config):
         cols = [r[1] for r in conn.execute("PRAGMA table_info(apparecchi)").fetchall()]
         col_list = ', '.join(cols)
         conn.execute("ALTER TABLE apparecchi RENAME TO _apparecchi_old")
-        struttura_col_def = "struttura_id INTEGER NOT NULL," if 'struttura_id' not in cols else ""
-        conn.execute(f"""
+        conn.execute("""
             CREATE TABLE apparecchi (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               struttura_id INTEGER NOT NULL,

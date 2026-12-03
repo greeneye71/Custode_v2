@@ -1,7 +1,6 @@
 """Test del motore di stampa. Sono funzioni pure: dati in ingresso, byte in uscita."""
 import io
 
-import pytest
 from pypdf import PdfReader
 
 from report_service import ReportPDF, testo_sicuro

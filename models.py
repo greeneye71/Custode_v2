@@ -490,15 +490,6 @@ def _ripara_fk_orfane():
         logger.info(f"Riparate {len(riparazioni)} FK orfane; integrità del database confermata.")
 
 
-def get_schema_version():
-    """Ritorna la versione dello schema DB (PRAGMA user_version).
-    Convenzione: major*100 + minor*10 + patch  →  v1.4.3 = 143.
-    Restituisce 0 per DB creati prima dell'introduzione del versioning.
-    """
-    db = get_db()
-    return db.execute("PRAGMA user_version").fetchone()[0]
-
-
 def _matricola_unique_solo(db):
     """Ritorna True se esiste ancora un indice UNIQUE sulla sola colonna matricola
     (schema pre-v1.4.3). Usato per rilevare se migrate_v1_4.py è stato eseguito."""

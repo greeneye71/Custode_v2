@@ -2,7 +2,6 @@
 
 Si trovano, si descrivono e (solo su conferma esplicita) si rimuovono dal database.
 """
-import os
 
 import pytest
 

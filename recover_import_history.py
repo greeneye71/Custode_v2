@@ -53,7 +53,7 @@ def recover(db_path):
         ip_sql = get_table_sql('import_preview')
         ip_fk_broken = ip_sql and '_import_history_old' in ip_sql
 
-        print(f"Stato DB:")
+        print("Stato DB:")
         print(f"  import_history:      {'OK' if has_ih else 'MANCANTE'}")
         print(f"  _import_history_old: {'presente' if has_old else 'assente'}")
         print(f"  import_preview FK:   {'ROTTA (_import_history_old)' if ip_fk_broken else 'OK'}")

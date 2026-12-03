@@ -206,7 +206,7 @@ Four roles:
 | `tecnico` | The facilities assigned via `tecnici_strutture`; selects the active one at login. |
 | `utente` | The divisions assigned via `utenti_divisioni`. Can create and edit records there, but not delete or dismiss. |
 
-Decorators in `auth.py`: `login_required`, `admin_required`, `superadmin_required`, `tecnico_o_admin_required`, `tecnico_o_superadmin_required`, `admin_struttura_required`, `operazione_globale_required`.
+Decorators in `auth.py`: `login_required`, `admin_required`, `superadmin_required`, `tecnico_o_admin_required`, `tecnico_o_superadmin_required`, `operazione_globale_required`.
 
 ### HTMX Pattern
 Routes check `request.args.get('partial')` to return only a table fragment (from `templates/partials/`) for in-place updates, or the full page otherwise.

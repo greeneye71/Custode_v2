@@ -75,11 +75,11 @@ def migrate(db_path):
         base_dir = os.path.dirname(os.path.abspath(db_path))
         verbali_dir = os.path.join(base_dir, '..', 'uploads', 'verbali')
         os.makedirs(verbali_dir, exist_ok=True)
-        print(f"Cartella uploads/verbali creata.")
+        print("Cartella uploads/verbali creata.")
 
-        print(f"\nMigrazione completata con successo!")
+        print("\nMigrazione completata con successo!")
         print(f"  Backup salvato:  {backup_path}")
-        print(f"  Integrity check: OK")
+        print("  Integrity check: OK")
         return True
 
     except Exception as e:

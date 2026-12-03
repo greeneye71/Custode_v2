@@ -15,7 +15,6 @@ Supported providers:
 import base64
 import json
 import csv
-import io
 import os
 import logging
 import re

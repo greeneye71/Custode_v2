@@ -113,7 +113,7 @@ def main():
             return
 
     if nuovo == corrente:
-        print(f"Nessuna modifica — la modalità è già quella richiesta.")
+        print("Nessuna modifica — la modalità è già quella richiesta.")
         return
 
     config['single_struttura'] = nuovo

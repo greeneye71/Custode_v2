@@ -73,20 +73,12 @@ DEFAULT_AI = {
     'ai_local_model':    '',
 }
 
-# chiave globale -> chiave per-struttura, per chi parte dal nome `default_*`
-CHIAVI_GLOBALI = {globale: struttura for struttura, globale in CHIAVI_AI.items()}
-
 _ASSENTE = object()
 
 
 def e_chiave_ai(chiave):
     """Vero se la chiave e' una delle impostazioni AI per-struttura."""
     return chiave in CHIAVI_AI
-
-
-def chiave_globale(chiave_struttura):
-    """Nome `default_*` corrispondente, o None se non e' una chiave AI."""
-    return CHIAVI_AI.get(chiave_struttura)
 
 
 def _valorizzata(valore):
@@ -199,8 +191,3 @@ def usa_principale(valori_struttura, config):
     chiave = CHIAVE_DEL_PROVIDER.get(provider, 'ai_local_base_url')
     _, origine = risolvi_con_origine(chiave, valori_struttura.get(chiave), config)
     return origine in ORIGINI_PRINCIPALE
-
-
-def config_ai_globale(config):
-    """Tutte le impostazioni AI risolte sulla sola configurazione globale."""
-    return {chiave: valore_globale(config, chiave) for chiave in CHIAVI_AI}

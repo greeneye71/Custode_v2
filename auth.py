@@ -139,20 +139,6 @@ def tecnico_o_admin_required(f):
     return decorated_function
 
 
-def admin_struttura_required(f):
-    """Decorator: richiede ruolo admin (della struttura) o superadmin che stia impersonando."""
-    @wraps(f)
-    @login_required
-    def decorated_function(*args, **kwargs):
-        is_admin = g.user['ruolo'] in ('admin',)
-        is_superadmin_impersonating = getattr(g, 'is_superadmin_impersonating', False)
-        if not (is_admin or is_superadmin_impersonating):
-            flash('Per accedere a questa funzione, entra prima nel contesto di una struttura.', 'warning')
-            return redirect(url_for('strutture.index') if 'strutture' in current_app.blueprints else url_for('index'))
-        return f(*args, **kwargs)
-    return decorated_function
-
-
 def operazione_globale_required(f):
     """Decorator: operazioni che agiscono sull'INTERO database, non su una singola
     struttura — backup, ripristino, reset, configurazione globale (chiavi AI di

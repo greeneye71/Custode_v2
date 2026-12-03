@@ -25,7 +25,7 @@ def _ensure_config():
             print("ERRORE: config.example.json non trovato. Il repository potrebbe essere incompleto.")
             sys.exit(1)
         shutil.copy2(example_path, config_path)
-        print(f"Creato config.json da config.example.json")
+        print("Creato config.json da config.example.json")
         print("  -> Le chiavi crittografiche verranno generate automaticamente.")
         print("  -> Modificare config.local.json per personalizzare host, porta e API key AI.\n")
 
@@ -118,7 +118,7 @@ def seed_database():
                     (admin_id, div['id'], 'admin')
                 )
 
-            print(f"  -> Admin creato: admin@medinventory.local / admin123")
+            print("  -> Admin creato: admin@medinventory.local / admin123")
             print(f"  -> Assegnato a {len(divisioni)} divisioni")
             print("  -> IMPORTANTE: cambiare la password al primo accesso!")
         else:

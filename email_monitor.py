@@ -11,7 +11,6 @@ import imaplib
 import base64
 import hashlib
 import json
-import tempfile
 import logging
 import uuid
 import traceback
@@ -213,7 +212,6 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
 
     subject = _decode_header(msg['Subject']) or '(nessun oggetto)'
     sender = _decode_header(msg['From']) or '(sconosciuto)'
-    date_str = msg['Date'] or ''
 
     logger.info(f"Processando email: {subject} da {sender}")
 
@@ -246,7 +244,7 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
         return
 
     # Process each PDF
-    for idx, att in enumerate(pdf_attachments):
+    for att in pdf_attachments:
         safe_name = None
         pdf_path = None
         uso = None

@@ -101,7 +101,7 @@ def main():
 
     # Start background scheduler
     from scheduler import init_scheduler
-    scheduler = init_scheduler(app)
+    init_scheduler(app)
     logger.info(f"Scheduler avviato (email check ogni {config.get('email_check_interval_minutes', 15)} min)")
 
     cloudflare_mode = config.get('cloudflare_mode', False)

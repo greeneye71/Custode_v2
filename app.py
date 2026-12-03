@@ -20,14 +20,14 @@ if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 if hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
-from flask import (Flask, g, session, redirect, url_for, render_template,
+from flask import (Flask, g, redirect, url_for, render_template,
                    request, current_app, jsonify)
 from flask.sessions import SecureCookieSessionInterface
 from werkzeug.middleware.proxy_fix import ProxyFix
 from flask_wtf.csrf import CSRFProtect
 
 import manutenzione_globale
-from models import close_db, init_db, get_db, query_all
+from models import close_db, init_db, query_all
 from auth import login_required as auth_login_required
 
 # ---------------------------------------------------------------------------
@@ -579,7 +579,7 @@ def create_app():
     @app.route('/')
     @auth_login_required
     def index():
-        from flask import redirect, url_for
+        from flask import redirect
         from models import query_one, query_all, filtro_divisione
 
         # Tecnico senza struttura selezionata → pagina di selezione

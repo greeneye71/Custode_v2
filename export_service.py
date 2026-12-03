@@ -48,7 +48,7 @@ def export_apparecchi_excel(apparecchi, divisione_nome=''):
     )
 
     # Title row
-    title = f"Inventario Apparecchi Elettromedicali"
+    title = "Inventario Apparecchi Elettromedicali"
     if divisione_nome:
         title += f" - {divisione_nome}"
     ws.merge_cells('A1:L1')
@@ -128,7 +128,7 @@ def export_manutenzioni_excel(manutenzioni, title_extra=''):
         top=Side(style='thin'), bottom=Side(style='thin')
     )
 
-    title = f"Registro Manutenzioni"
+    title = "Registro Manutenzioni"
     if title_extra:
         title += f" - {title_extra}"
     ws.merge_cells('A1:J1')

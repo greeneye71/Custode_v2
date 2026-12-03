@@ -14,7 +14,6 @@ import pytest
 from flask import url_for
 from werkzeug.security import generate_password_hash
 
-import app as modulo_app
 
 CACHE_LUNGA = 'public, max-age=31536000, immutable'
 

@@ -16,7 +16,6 @@ from flask import (
     Blueprint, jsonify, render_template, request, redirect, url_for,
     flash, g, current_app
 )
-from werkzeug.utils import secure_filename
 
 import allegati
 import annulla_import

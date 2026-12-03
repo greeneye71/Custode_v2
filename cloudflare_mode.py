@@ -22,7 +22,6 @@ In modalità Cloudflare disattiva vengono ripristinati:
 import json
 import os
 import re
-import sys
 import argparse
 import platform
 import subprocess
@@ -511,7 +510,7 @@ def esegui_test(config, hostname=None):
 
         # ── Sezione 7: header di sicurezza ───────────────────────────────────
         if ris['ok'] and ris['headers']:
-            print(f"\n[7] Header di sicurezza HTTP")
+            print("\n[7] Header di sicurezza HTTP")
             checks = _controlla_headers_sicurezza(ris['headers'])
             for presente, nome, valore, nota in checks:
                 if presente:
@@ -520,7 +519,7 @@ def esegui_test(config, hostname=None):
                     _print_check(False, f"{nome} assente — {nota}")
 
         # ── Sezione 8: cookie di sessione ────────────────────────────────────
-        print(f"\n[8] Flag cookie di sessione")
+        print("\n[8] Flag cookie di sessione")
         cookie_info = _controlla_cookie_login(url_https)
         if cookie_info['trovato']:
             s  = cookie_info['secure']
@@ -536,7 +535,7 @@ def esegui_test(config, hostname=None):
                                "(normale se il server non risponde al POST di test)")
 
         # ── Sezione 9: redirect HTTP→HTTPS ───────────────────────────────────
-        print(f"\n[9] Redirect HTTP → HTTPS")
+        print("\n[9] Redirect HTTP → HTTPS")
         if fhttps:
             reindirizzato, det_redir = _test_redirect_http(hostname_tunnel)
             if reindirizzato is True:
@@ -552,7 +551,7 @@ def esegui_test(config, hostname=None):
             _print_check('info', "Per abilitarlo: python cloudflare_mode.py --on")
 
         # ── Sezione 10: DNS resolution ───────────────────────────────────────
-        print(f"\n[10] Risoluzione DNS")
+        print("\n[10] Risoluzione DNS")
         try:
             ip = socket.gethostbyname(hostname_tunnel)
             _print_check(True, f"{hostname_tunnel} → {ip}")
@@ -576,7 +575,7 @@ def esegui_test(config, hostname=None):
             _print_check('info', "Esempio: custode cloudflare_mode.py --test "
                                  "--hostname custode.example.it")
         else:
-            print(f"\n[6–10] Saltati — hostname tunnel non trovato in config.yml")
+            print("\n[6–10] Saltati — hostname tunnel non trovato in config.yml")
             _print_check('info', "Configura il tunnel e poi riesegui il test")
 
     # ── Riepilogo ─────────────────────────────────────────────────────────────

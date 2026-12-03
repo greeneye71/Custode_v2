@@ -5,13 +5,12 @@ MedInventory - Gestione Strutture (superadmin)
 import httpx
 import os
 import re
-from datetime import date, datetime
+from datetime import date
 
 from flask import (
     Blueprint, render_template, request, redirect, url_for,
     flash, g, current_app, jsonify
 )
-from werkzeug.utils import secure_filename
 import allegati
 import ai_chiavi
 from auth import superadmin_required, login_required, tecnico_o_superadmin_required

@@ -1440,9 +1440,7 @@ Vista SQL precalcolata che mostra tutte le scadenze future con priorita automati
 | POST | `/admin/divisioni/<id>/modifica` | Modifica divisione |
 | POST | `/admin/divisioni/<id>/toggle` | Attiva/disattiva divisione |
 | GET/POST | `/admin/configurazione` | Editor configurazione |
-| GET | `/admin/email-config` | Config email IMAP |
-| POST | `/admin/email-config/nuova` | Nuova config email |
-| POST | `/admin/email-config/<id>/toggle` | Attiva/disattiva email |
+| GET | `/admin/email-config` | Reindirizza a configurazione (IMAP) |
 | GET | `/admin/backup` | Gestione backup |
 | POST | `/admin/backup/crea` | Crea backup |
 | GET | `/admin/backup/<filename>/scarica` | Scarica backup |

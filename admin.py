@@ -4,10 +4,8 @@ User management, division management, configuration editor, email config.
 All routes require admin role.
 """
 
-import json
 import os
 import re
-from datetime import datetime, timedelta
 
 from flask import (
     Blueprint, render_template, request, redirect, url_for,
@@ -1014,61 +1012,13 @@ def aggiorna_modelli():
 @admin_bp.route('/email-config')
 @operazione_globale_required
 def email_config():
-    """Redirect to unified configurazione page (IMAP config moved there)."""
+    """Vecchio indirizzo: la configurazione IMAP e' nella pagina unificata.
+
+    La tabella email_config e le sue rotte di scrittura sono legacy e non
+    vengono lette da nessuno (la casella e' quella della configurazione
+    globale): tolte nella 3.0.1, resta solo il redirect per i segnalibri.
+    """
     return redirect(url_for('admin.configurazione') + '#email-imap')
-
-
-@admin_bp.route('/email-config/nuova', methods=['POST'])
-@operazione_globale_required
-def email_config_nuova():
-    """Create email config for a division."""
-    divisione_id = request.form.get('divisione_id')
-    email_account = request.form.get('email_account', '').strip()
-    email_password = request.form.get('email_password', '').strip()
-    imap_server = request.form.get('imap_server', '').strip()
-    imap_port = request.form.get('imap_port', '993').strip()
-
-    if not email_account or not imap_server:
-        flash('Account email e server IMAP sono obbligatori.', 'danger')
-        return redirect(url_for('admin.email_config'))
-
-    # Encrypt password
-    from email_monitor import get_fernet
-    config = current_app.config['APP_CONFIG']
-    f = get_fernet(config)
-    encrypted_password = f.encrypt(email_password.encode()).decode()
-
-    try:
-        execute(
-            """INSERT INTO email_config
-               (divisione_id, email_account, email_password_encrypted, imap_server, imap_port)
-               VALUES (?, ?, ?, ?, ?)""",
-            (int(divisione_id) if divisione_id else None,
-             email_account, encrypted_password, imap_server, int(imap_port))
-        )
-        flash('Configurazione email creata.', 'success')
-    except Exception as e:
-        flash(f'Errore nella creazione: {str(e)}', 'danger')
-
-    return redirect(url_for('admin.email_config'))
-
-
-@admin_bp.route('/email-config/<int:id>/toggle', methods=['POST'])
-@operazione_globale_required
-def email_config_toggle(id):
-    """Toggle email config active/inactive."""
-    ec = query_one("SELECT * FROM email_config WHERE id = ?", (id,))
-    if not ec:
-        flash('Configurazione non trovata.', 'danger')
-        return redirect(url_for('admin.email_config'))
-
-    new_status = 0 if ec['attivo'] else 1
-    execute("UPDATE email_config SET attivo = ?, updated_at = datetime('now') WHERE id = ?",
-            (new_status, id))
-
-    action = 'attivata' if new_status else 'disattivata'
-    flash(f"Configurazione email {action}.", 'success')
-    return redirect(url_for('admin.email_config'))
 
 
 # ============================================================================
@@ -1138,7 +1088,6 @@ def backup_crea():
 def backup_scarica(filename):
     """Download a backup file."""
     from flask import send_from_directory
-    from werkzeug.utils import safe_join
 
     backups_path = current_app.config['BACKUPS_PATH']
     if not _nome_backup_valido(filename):
@@ -1847,36 +1796,6 @@ def log_attivita_view():
     return render_template('admin/log_attivita.html',
                            logs=logs, utenti=utenti, entita_list=entita_list,
                            pagination=pagination, total=total, filtri=filtri)
-
-
-# ============================================================================
-# SUPERADMIN DASHBOARD
-# ============================================================================
-
-@admin_bp.route('/superadmin/dashboard')
-@superadmin_required
-def superadmin_dashboard():
-    """Dashboard aggregata cross-struttura per il superadmin."""
-    strutture = query_all("""
-        SELECT s.*,
-               COUNT(DISTINCT a.id) as tot_apparecchi,
-               SUM(CASE WHEN ps.priorita IN ('scaduto','urgente') THEN 1 ELSE 0 END) as scadenze_critiche
-        FROM strutture s
-        LEFT JOIN apparecchi a ON a.struttura_id = s.id AND a.stato != 'dismesso'
-        LEFT JOIN prossime_scadenze ps ON ps.apparecchio_id = a.id
-        WHERE s.attiva = 1
-        GROUP BY s.id
-        ORDER BY scadenze_critiche DESC, s.nome
-    """)
-    totali = query_one("""
-        SELECT COUNT(DISTINCT a.id) as tot_apparecchi,
-               SUM(CASE WHEN a.stato='funzionante' THEN 1 ELSE 0 END) as funzionanti,
-               SUM(CASE WHEN a.stato='in_manutenzione' THEN 1 ELSE 0 END) as in_manutenzione,
-               SUM(CASE WHEN a.stato='da_sostituire' THEN 1 ELSE 0 END) as da_sostituire
-        FROM apparecchi a WHERE a.stato != 'dismesso'
-    """)
-    return render_template('admin/superadmin_dashboard.html',
-                           strutture=strutture, totali=totali)
 
 
 # ============================================================================

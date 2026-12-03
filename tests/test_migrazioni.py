@@ -208,7 +208,7 @@ def test_chi_riceveva_il_digest_lo_riceve_ancora_dopo_la_migrazione(app):
     se la migrazione non la convertisse, un parco di elettromedicali
     smetterebbe di ricevere gli avvisi di scadenza senza che nessuno se ne
     accorga — il modo peggiore di consegnare questa modifica."""
-    from models import get_db, execute, query_one, apply_schema_updates
+    from models import execute, query_one, apply_schema_updates
     with app.app_context():
         s = execute("INSERT INTO strutture (nome,codice,attiva) VALUES ('Clinica A','A',1)").lastrowid
         execute("INSERT INTO strutture_config (struttura_id,chiave,valore) "

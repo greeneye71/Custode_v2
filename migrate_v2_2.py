@@ -42,7 +42,7 @@ def run(db_path):
         # figlie finirebbero per puntare a <tabella>_old, poi eliminata.
         conn.execute("PRAGMA legacy_alter_table = ON")
         conn.execute("ALTER TABLE utenti RENAME TO utenti_old")
-        conn.execute(f"""
+        conn.execute("""
             CREATE TABLE utenti (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               email TEXT UNIQUE NOT NULL,

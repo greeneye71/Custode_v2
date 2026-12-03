@@ -11,7 +11,6 @@ from flask import (
     Blueprint, render_template, request, redirect, url_for,
     flash, g, current_app, send_from_directory, abort
 )
-from werkzeug.utils import secure_filename
 
 import allegati
 from auth import login_required

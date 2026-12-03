@@ -14,9 +14,6 @@ import os
 from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
-# Larghezza utile: A4 (210 mm) meno i margini laterali da 15 mm.
-LARGHEZZA_UTILE = 180
-
 # Grigio molto tenue per le righe alternate: su una laser d'ufficio un fondo
 # pieno colorato esce sporco e consuma inutilmente.
 GRIGIO_RIGA = (245, 247, 250)
