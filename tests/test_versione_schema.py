@@ -68,6 +68,6 @@ def test_versione_3_0_3():
     assert app.APP_VERSION == '3.0.3'
 
 
-def test_3_0_0_alza_lo_schema_a_300():
+def test_3_1_0_alza_lo_schema_a_310():
     from schema_ia import SCHEMA_VERSION_CORRENTE
-    assert SCHEMA_VERSION_CORRENTE == 300
+    assert SCHEMA_VERSION_CORRENTE == 310

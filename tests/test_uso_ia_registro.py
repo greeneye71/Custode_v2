@@ -213,7 +213,7 @@ def test_migrate_porta_a_291(tmp_path):
     assert conn.execute('PRAGMA user_version').fetchone()[0] == 291
     assert schema_ia.tabelle_ia_presenti(conn)
     versione, _, pendenti = migrate.analyze(conn)
-    assert versione == 'v3.0.0 (ultima)' and pendenti == []
+    assert versione == 'v3.1.0 (ultima)' and pendenti == []
     conn.close()
 
 

@@ -29,6 +29,7 @@ import sqlite3
 
 from schema_impianti import SCHEMA_VERSION_IMPIANTI
 from schema_import_email import SCHEMA_VERSION_IMPORT_EMAIL
+from schema_telegram import SCHEMA_VERSION_TELEGRAM
 
 # Versione schema (PRAGMA user_version) introdotta dalla parte IA.
 # Convenzione: major*100 + minor*10 + patch  (v2.9.1 -> 291). Non e' la
@@ -38,7 +39,7 @@ SCHEMA_VERSION_IA = 291
 # La versione piu' alta che questo codice sa gestire: e' il tetto oltre il
 # quale un backup viene rifiutato come "piu' recente".
 SCHEMA_VERSION_CORRENTE = max(SCHEMA_VERSION_IMPIANTI, SCHEMA_VERSION_IA,
-                              SCHEMA_VERSION_IMPORT_EMAIL)
+                              SCHEMA_VERSION_IMPORT_EMAIL, SCHEMA_VERSION_TELEGRAM)
 
 # (tabella, colonna, definizione) aggiunte con ALTER TABLE.
 COLONNE_IA = (

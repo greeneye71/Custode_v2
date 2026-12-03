@@ -32,6 +32,8 @@ from schema_impianti import (
 from schema_ia import SCHEMA_VERSION_IA, crea_tabelle_ia, tabelle_ia_presenti
 from schema_import_email import (SCHEMA_VERSION_IMPORT_EMAIL, colonne_import_email_presenti,
                                  crea_colonne_import_email)
+from schema_telegram import (SCHEMA_VERSION_TELEGRAM, colonne_telegram_presenti,
+                             crea_colonne_telegram)
 
 # Su Windows la console non è UTF-8: senza questo, stampare accenti o
 # caratteri di riquadro fa fallire lo script con UnicodeEncodeError
@@ -1243,6 +1245,21 @@ def _apply_v3_0_0(conn, config):
     ok('  Import email: import_id, hash, conferma automatica, attesa, annullamento presenti')
 
 
+# ============================================================================
+# v3.1.0 — Bot Telegram: colonne e indice
+# ============================================================================
+
+def _applied_v3_1_0(conn):
+    return colonne_telegram_presenti(conn)
+
+
+def _apply_v3_1_0(conn, config):
+    crea_colonne_telegram(conn)
+    conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION_TELEGRAM}')
+    conn.commit()
+    ok('  Telegram: collegamento utenti e canale dell\'import presenti')
+
+
 # ---------------------------------------------------------------------------
 # Registro migrazioni in ordine
 # ---------------------------------------------------------------------------
@@ -1266,6 +1283,9 @@ MIGRATIONS = [
     Migration('v3.0.0', SCHEMA_VERSION_IMPORT_EMAIL,
                              'Import automatico via email: import_id sulle righe, hash, conferma automatica, attesa, annullamento',
                                                                                                           _applied_v3_0_0, _apply_v3_0_0),
+    Migration('v3.1.0', SCHEMA_VERSION_TELEGRAM,
+                             'Bot Telegram: collegamento degli utenti, canale degli import',
+                                                                                                          _applied_v3_1_0, _apply_v3_1_0),
 ]
 
 # ---------------------------------------------------------------------------
@@ -1279,8 +1299,11 @@ def describe_version(conn):
 
     if 'strutture' in tables and uv >= 200:
         if (_applied_v2_3(conn) and _applied_v2_7(conn) and _applied_v2_9_1(conn)
+                and _applied_v3_0_0(conn) and _applied_v3_1_0(conn)):
+            return 'v3.1.0 (ultima)', uv
+        if (_applied_v2_3(conn) and _applied_v2_7(conn) and _applied_v2_9_1(conn)
                 and _applied_v3_0_0(conn)):
-            return 'v3.0.0 (ultima)', uv
+            return 'v3.0.0', uv
         if _applied_v2_3(conn) and _applied_v2_7(conn) and _applied_v2_9_1(conn):
             return 'v2.9.1', uv
         if _applied_v2_3(conn) and _applied_v2_7(conn):

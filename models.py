@@ -19,6 +19,8 @@ from schema_impianti import (
 from schema_ia import SCHEMA_VERSION_IA, crea_tabelle_ia, tabelle_ia_presenti
 from schema_import_email import (SCHEMA_VERSION_IMPORT_EMAIL, colonne_import_email_presenti,
                                  crea_colonne_import_email)
+from schema_telegram import (SCHEMA_VERSION_TELEGRAM, colonne_telegram_presenti,
+                             crea_colonne_telegram)
 
 logger = logging.getLogger('medinventory.models')
 
@@ -682,6 +684,13 @@ ORDER BY prossima_scadenza ASC""",
     except Exception as e:
         logger.warning(f"Colonne import email non applicate: {e}")
 
+    # Colonne del bot Telegram (3.1.0), stesso schema.
+    try:
+        crea_colonne_telegram(db)
+        db.commit()
+    except Exception as e:
+        logger.warning(f"Colonne Telegram non applicate: {e}")
+
     # login_attempts.esito accetta anche 'reset' (2.6.2): il CHECK si cambia
     # solo ricostruendo la tabella. Nessuna chiave esterna la referenzia, e le
     # righe si conservano nominando le colonne di destinazione — senza elenco,
@@ -975,6 +984,9 @@ ORDER BY prossima_scadenza ASC""",
         (SCHEMA_VERSION_IMPORT_EMAIL,
          lambda: tabelle_impianti_presenti(db) and tabelle_ia_presenti(db)
          and colonne_import_email_presenti(db)),
+        (SCHEMA_VERSION_TELEGRAM,
+         lambda: tabelle_impianti_presenti(db) and tabelle_ia_presenti(db)
+         and colonne_import_email_presenti(db) and colonne_telegram_presenti(db)),
     )
     for versione, presenti in soglie:
         schema_ver = db.execute("PRAGMA user_version").fetchone()[0]

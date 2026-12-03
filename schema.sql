@@ -139,6 +139,10 @@ CREATE TABLE IF NOT EXISTS utenti (
   attivo INTEGER DEFAULT 1,
   primo_accesso INTEGER DEFAULT 1,
   ultimo_accesso DATETIME,
+  telegram_id INTEGER,
+  telegram_collegato_il TEXT,
+  telegram_codice_hash TEXT,
+  telegram_codice_scade TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   struttura_id INTEGER,   -- NULL per superadmin
@@ -374,6 +378,7 @@ CREATE TABLE IF NOT EXISTS import_history (
   riconoscimento TEXT,
   attesa_inventario_fino TEXT,
   annullato_il TEXT,
+  canale TEXT,
   FOREIGN KEY (divisione_id) REFERENCES divisioni(id),
   FOREIGN KEY (struttura_id) REFERENCES strutture(id),
   FOREIGN KEY (imported_by) REFERENCES utenti(id)
@@ -737,4 +742,4 @@ CREATE INDEX IF NOT EXISTS idx_uso_ia_principale_struttura ON uso_ia_principale(
 -- ============================================
 -- VERSIONE SCHEMA
 -- ============================================
-PRAGMA user_version = 300;
+PRAGMA user_version = 310;

@@ -9,11 +9,13 @@ import sqlite3
 
 import pytest
 
+from schema_ia import SCHEMA_VERSION_CORRENTE
 from schema_import_email import (COLONNE_IMPORT_EMAIL, colonne_import_email_presenti,
                                  crea_colonne_import_email)
+from schema_telegram import COLONNE_TELEGRAM
 
 RADICE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TABELLE = ('apparecchi', 'verifiche', 'manutenzioni', 'import_history')
+TABELLE = ('apparecchi', 'verifiche', 'manutenzioni', 'import_history', 'utenti')
 
 
 def _schema_2_9_3_testo():
@@ -25,7 +27,7 @@ def _schema_2_9_3_testo():
         m = re.search(r'CREATE TABLE IF NOT EXISTS %s \(\r?\n.*?\r?\n\);' % tabella, testo, re.S)
         blocco = m.group(0)
         nuovo = blocco
-        for t, colonna, _ in COLONNE_IMPORT_EMAIL:
+        for t, colonna, _ in COLONNE_IMPORT_EMAIL + COLONNE_TELEGRAM:
             if t != tabella:
                 continue
             nuovo, n = re.subn(r'^[ \t]*%s\s[^\n]*\n' % colonna, '', nuovo, flags=re.M)
@@ -58,7 +60,7 @@ def db_2_9_3(tmp_path):
 def test_colonne_presenti_su_installazione_nuova(conn):
     for tabella, colonna, _ in COLONNE_IMPORT_EMAIL:
         assert colonna in {r[1] for r in conn.execute(f"PRAGMA table_info({tabella})")}
-    assert conn.execute('PRAGMA user_version').fetchone()[0] == 300
+    assert conn.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION_CORRENTE
 
 
 def test_database_2_9_3_parte_e_migra(db_2_9_3, app):
@@ -66,7 +68,7 @@ def test_database_2_9_3_parte_e_migra(db_2_9_3, app):
     with app.app_context():
         c = models.get_db()
         assert colonne_import_email_presenti(c)
-        assert c.execute('PRAGMA user_version').fetchone()[0] == 300
+        assert c.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION_CORRENTE
         assert 'idx_apparecchi_import' in _indici(c)
 
 
@@ -81,14 +83,14 @@ def test_versione_resta_291_se_mancano_le_colonne(app, monkeypatch):
         assert db.execute('PRAGMA user_version').fetchone()[0] == 291
 
 
-def test_migrate_porta_a_300(tmp_path):
+def test_migrate_porta_a_310(tmp_path):
     import migrate
     percorso = tmp_path / 'v293.sqlite'
     conn = _schema_2_9_3(percorso)
     _, _, pendenti = migrate.analyze(conn)
-    assert [m.id for m in pendenti] == ['v3.0.0']
+    assert [m.id for m in pendenti] == ['v3.0.0', 'v3.1.0']
     assert migrate.apply_all(conn, str(percorso), {}, pendenti)
-    assert migrate.get_user_version(conn) == 300
+    assert migrate.get_user_version(conn) == 310
     assert colonne_import_email_presenti(conn)
     assert 'idx_import_history_hash' in _indici(conn)
     conn.close()
@@ -117,6 +119,5 @@ def test_cancellare_l_import_lascia_le_righe(conn, scenario_base):
     assert conn.execute('SELECT import_id FROM apparecchi WHERE id=?', (aid,)).fetchone()[0] is None
 
 
-def test_tetto_dei_backup_e_300():
-    from schema_ia import SCHEMA_VERSION_CORRENTE
-    assert SCHEMA_VERSION_CORRENTE == 300
+def test_tetto_dei_backup_e_310():
+    assert SCHEMA_VERSION_CORRENTE == 310

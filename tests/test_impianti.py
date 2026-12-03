@@ -134,7 +134,7 @@ def test_migrate_conosce_le_tabelle_impianti(tmp_path):
     assert migrate._applied_v2_7(conn)
     versione, _, pendenti = migrate.analyze(conn)
     # schema.sql porta anche la parte IA e le colonne 3.0.0: e' quella l'ultima.
-    assert versione == 'v3.0.0 (ultima)'
+    assert versione == 'v3.1.0 (ultima)'
     assert pendenti == []
     conn.close()
 
