@@ -70,7 +70,8 @@ _ETICHETTE_CONTEGGI = (('inseriti', 'inseriti'), ('aggiornati', 'aggiornati'),
                        ('verifiche', 'verifiche'), ('manutenzioni', 'manutenzioni'))
 
 
-def _conteggi(conteggi):
+def conteggi_testo(conteggi):
+    """I conteggi non nulli, es. '2 inseriti, 1 aggiornati' (mail e chat)."""
     return ', '.join(f"{conteggi[k]} {testo}" for k, testo in _ETICHETTE_CONTEGGI
                      if conteggi.get(k))
 
@@ -106,7 +107,7 @@ def componi_riepilogo(r):
                 righe.append("  Destinazione scelta dal tecnico")
         if v.motivo:
             righe.append(f"  Motivo: {v.motivo}")
-        elenco = _conteggi(v.conteggi)
+        elenco = conteggi_testo(v.conteggi)
         if elenco:
             righe.append(f"  Conteggi: {elenco}")
         if v.aggiornati:
