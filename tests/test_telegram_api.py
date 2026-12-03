@@ -164,3 +164,63 @@ def test_token_da_ambiente():
     assert token_da_ambiente({}) is None
     assert token_da_ambiente({TOKEN_ENV: '  '}) is None
     assert token_da_ambiente({TOKEN_ENV: ' abc '}) == 'abc'
+
+
+@pytest.mark.parametrize('eccezione', [httpx.InvalidURL, httpx.StreamError,
+                                       httpx.ConnectError])
+def test_eccezioni_non_httperror_senza_token(eccezione, caplog):
+    def gestore(request):
+        raise eccezione(f'problema con {request.url}')
+
+    api, _ = _api(gestore)
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(ErroreTelegram) as e:
+        api.get_me()
+    err = e.value
+    assert err.__cause__ is None and err.__suppress_context__ is True
+    assert TOKEN not in str(err) and TOKEN not in repr(err)
+    assert TOKEN not in caplog.text
+
+
+def test_eccezione_streaming_nello_scarico_senza_token():
+    def gestore(request):
+        if request.url.path.endswith('/getFile'):
+            return _ok({'file_path': 'documents/f.pdf'})
+        raise httpx.StreamError(f'flusso rotto su {request.url}')
+
+    api, _ = _api(gestore)
+    with pytest.raises(ErroreTelegram) as e:
+        api.scarica('f1')
+    assert e.value.__cause__ is None
+    assert TOKEN not in str(e.value) and TOKEN not in repr(e.value)
+
+
+def test_scarica_stato_non_200():
+    def gestore(request):
+        if request.url.path.endswith('/getFile'):
+            return _ok({'file_path': 'documents/f.pdf'})
+        return httpx.Response(404, content=b'no')
+
+    api, _ = _api(gestore)
+    with pytest.raises(ErroreTelegram) as e:
+        api.scarica('f1')
+    assert e.value.codice == 404 and TOKEN not in str(e.value)
+
+
+def test_scarica_senza_file_path():
+    api, richieste = _api(lambda r: _ok({'file_size': 5}))
+    with pytest.raises(ErroreTelegram) as e:
+        api.scarica('f1')
+    assert 'None' not in str(e.value) and len(richieste) == 1
+
+
+def test_corpo_non_json():
+    api, _ = _api(lambda r: httpx.Response(502, content=b'<html>bad gateway</html>'))
+    with pytest.raises(ErroreTelegram) as e:
+        api.get_me()
+    assert e.value.codice == 502 and TOKEN not in str(e.value)
+
+
+def test_errore_api_senza_codice_non_dice_none():
+    err = TelegramAPI(TOKEN)._errore_api(None, None)
+    assert 'None' not in str(err) and err.codice is None

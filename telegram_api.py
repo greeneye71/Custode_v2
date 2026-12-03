@@ -71,6 +71,8 @@ class TelegramAPI:
         if (isinstance(descrizione, str) and descrizione.strip()
                 and self._token not in descrizione):
             return ErroreTelegram(descrizione.strip(), codice)
+        if codice is None:
+            return ErroreTelegram('Risposta di Telegram non valida.')
         return ErroreTelegram(f'Errore Telegram {codice}', codice)
 
     def _chiama(self, metodo: str, parametri: dict | None = None,
@@ -78,7 +80,7 @@ class TelegramAPI:
         try:
             r = self._client.post(self._url(metodo), json=parametri or {},
                                   timeout=timeout if timeout is not None else self._timeout)
-        except httpx.HTTPError as e:
+        except Exception as e:  # anche InvalidURL/StreamError: portano l'URL
             raise self._errore_rete(e) from None
         try:
             corpo = r.json()
@@ -139,6 +141,8 @@ class TelegramAPI:
                     dati += pezzo
                     if len(dati) > massimo:
                         raise ErroreTelegram(_MSG_TROPPO_GRANDE)
-        except httpx.HTTPError as e:
+        except ErroreTelegram:
+            raise
+        except Exception as e:
             raise self._errore_rete(e) from None
         return bytes(dati)
