@@ -17,7 +17,8 @@ from werkzeug.utils import secure_filename
 import allegati
 from auth import login_required
 from models import (query_one, query_all, execute, log_attivita, upload_subdir,
-                    nome_file_unico, apparecchio_accessibile, filtro_divisione)
+                    nome_file_unico, apparecchio_accessibile, filtro_divisione,
+                    rimuovi_allegati_orfani)
 
 verifiche_bp = Blueprint('verifiche', __name__)
 
@@ -314,16 +315,9 @@ def elimina(id):
         flash('Non autorizzato a eliminare verifiche.', 'danger')
         return redirect(url_for('verifiche.lista'))
 
-    # Delete associated document file if present
-    if verifica['documento_path']:
-        full_path = os.path.join(current_app.config['UPLOADS_PATH'], verifica['documento_path'])
-        if os.path.exists(full_path):
-            try:
-                os.remove(full_path)
-            except OSError:
-                pass
-
     execute("DELETE FROM verifiche WHERE id = ?", (id,))
+    # Dopo la cancellazione, e solo se nessun'altra riga usa lo stesso file.
+    rimuovi_allegati_orfani([verifica['documento_path']])
 
     log_attivita(g.user['id'], 'eliminazione', 'verifiche', id,
                  f"Verifica {verifica['esito']} eliminata", request.remote_addr)

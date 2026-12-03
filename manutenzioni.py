@@ -16,7 +16,8 @@ from werkzeug.utils import secure_filename
 import allegati
 from auth import login_required
 from models import (query_one, query_all, execute, log_attivita, upload_subdir,
-                    nome_file_unico, apparecchio_accessibile, filtro_divisione)
+                    nome_file_unico, apparecchio_accessibile, filtro_divisione,
+                    rimuovi_allegati_orfani)
 
 manutenzioni_bp = Blueprint('manutenzioni', __name__)
 
@@ -324,16 +325,9 @@ def elimina(id):
         flash('Non autorizzato a eliminare manutenzioni.', 'danger')
         return redirect(url_for('manutenzioni.lista'))
 
-    # Delete associated verbale file if present
-    if manutenzione.get('verbale_path'):
-        full_path = os.path.join(current_app.config['UPLOADS_PATH'], manutenzione['verbale_path'])
-        if os.path.exists(full_path):
-            try:
-                os.remove(full_path)
-            except OSError:
-                pass
-
     execute("DELETE FROM manutenzioni WHERE id = ?", (id,))
+    # Dopo la cancellazione, e solo se nessun'altra riga usa lo stesso file.
+    rimuovi_allegati_orfani([manutenzione.get('verbale_path')])
 
     log_attivita(g.user['id'], 'eliminazione', 'manutenzioni', id,
                  f"Manutenzione {manutenzione['tipo']} eliminata", request.remote_addr)

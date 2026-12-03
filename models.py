@@ -132,6 +132,36 @@ def strutture_proprietarie_file(percorso_relativo):
     return proprietarie
 
 
+def rimuovi_allegati_orfani(percorsi):
+    """Toglie dal disco gli allegati che nessuna riga usa piu'.
+
+    Da chiamare dopo aver cancellato le righe: un file puo' essere condiviso
+    (il flusso email scrive lo stesso verbale su tutte le manutenzioni di un
+    PDF con piu' apparecchi), e resta finche' una riga lo cita. Solo sotto
+    UPLOADS_PATH; gli errori finiscono nel log, perche' la cancellazione
+    delle righe e' gia' avvenuta.
+    """
+    base = os.path.realpath(current_app.config['UPLOADS_PATH'])
+    for relativo in dict.fromkeys(p for p in percorsi if p):
+        percorso = os.path.realpath(os.path.join(base, relativo))
+        try:
+            dentro = os.path.commonpath([base, percorso]) == base
+        except ValueError:
+            # Unita' diverse su Windows: di sicuro fuori da uploads.
+            dentro = False
+        if not dentro:
+            logger.warning("Allegato fuori da uploads non rimosso: %s", relativo)
+            continue
+        if strutture_proprietarie_file(relativo):
+            continue
+        try:
+            os.remove(percorso)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("Allegato non rimosso: %s", relativo)
+
+
 def percorso_logo_struttura(struttura):
     """Percorso assoluto del logo di una struttura, o None se non ne ha uno.
 

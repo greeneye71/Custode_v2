@@ -28,7 +28,8 @@ from auth import login_required, superadmin_required
 from riconoscimento_struttura import Riconoscimento
 from models import (query_one, query_all, execute, log_attivita, upload_subdir,
                     nome_file_unico, apparecchio_accessibile,
-                    filtro_divisione, scegli_apparecchio, get_db, transazione)
+                    filtro_divisione, scegli_apparecchio, get_db, transazione,
+                    rimuovi_allegati_orfani)
 
 import_bp = Blueprint('import', __name__)
 logger = logging.getLogger('medinventory.import')
@@ -1162,29 +1163,6 @@ def _import_annullabile_in_scope(import_id):
     return get_import_in_scope(import_id)
 
 
-def _rimuovi_allegati_annullati(percorsi):
-    """Toglie dal disco gli allegati delle righe cancellate, dopo il commit.
-
-    Solo sotto UPLOADS_PATH; un errore finisce nel log e non nella risposta:
-    l'annullamento e' gia' avvenuto.
-    """
-    base = os.path.realpath(current_app.config['UPLOADS_PATH'])
-    for relativo in percorsi:
-        percorso = os.path.realpath(os.path.join(base, relativo))
-        try:
-            dentro = os.path.commonpath([base, percorso]) == base
-        except ValueError:
-            # Unita' diverse su Windows: di sicuro fuori da uploads. Siamo
-            # dopo il commit, un'eccezione qui darebbe un 500 a cose fatte.
-            dentro = False
-        if not dentro:
-            logger.warning("Allegato fuori da uploads non rimosso: %s", relativo)
-            continue
-        try:
-            os.remove(percorso)
-        except OSError:
-            logger.warning("Allegato di import annullato non rimosso: %s", relativo)
-
 
 @import_bp.route('/import/<int:id>/annulla')
 @login_required
@@ -1220,7 +1198,7 @@ def annulla_esegui(id):
         for motivo in e.motivi:
             flash(motivo, 'warning')
         return redirect(url_for('import.annulla_conferma', id=id))
-    _rimuovi_allegati_annullati(file)
+    rimuovi_allegati_orfani(file)
     flash(f"Import annullato: {len(valutazione.apparecchi)} apparecchi, "
           f"{len(valutazione.verifiche)} verifiche, "
           f"{len(valutazione.manutenzioni)} manutenzioni cancellati.", 'success')

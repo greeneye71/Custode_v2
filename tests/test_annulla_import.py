@@ -435,6 +435,6 @@ def test_rifiuto_non_lascia_transazioni_aperte(conn, amb):
 
 
 def test_allegato_su_altra_unita_non_da_errore(app):
-    from import_bp import _rimuovi_allegati_annullati
+    from models import rimuovi_allegati_orfani
     with app.test_request_context():
-        _rimuovi_allegati_annullati(['Z:\\fuori\\file.pdf', '../../fuori.pdf'])
+        rimuovi_allegati_orfani(['Z:\\fuori\\file.pdf', '../../fuori.pdf'])
