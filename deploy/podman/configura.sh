@@ -520,22 +520,26 @@ cmd_telegram() {
     ok "token salvato nel segreto custode-telegram-token"
     installa_telegram_dropin
     user_systemctl daemon-reload
+    # Sempre il pod intero, mai solo custode-web: fermato da solo è l'ultimo
+    # container del pod (tunnel e proxy lo seguono), Podman ferma il pod e
+    # custode-web non riparte più.
     if pod_attivo; then
-        user_systemctl restart custode-web.service
-        ok "custode-web riavviato: il bot parte con il nuovo token"
+        avvia_pod
+        ok "Custode riavviato: il bot parte con il nuovo token"
     else
         echo "Il bot partirà con il pod: configura.sh avvia"
     fi
 }
 
 cmd_telegram_off() {
-    # Ordine: drop-in via, ricarica, riavvio di custode-web (non usa più il
-    # segreto), solo allora il segreto. Nessun errore ingoiato.
+    # Ordine: drop-in via, ricarica, riavvio del pod (custode-web non usa più il
+    # segreto; il pod intero, come in cmd_telegram), solo allora il segreto.
+    # Nessun errore ingoiato.
     richiedi_utente || return 1
     rm -f "$(quadlet_dir)/custode-web.container.d/telegram.conf"
     user_systemctl daemon-reload
     if pod_attivo; then
-        user_systemctl restart custode-web.service
+        avvia_pod
     fi
     if as_custode podman secret exists custode-telegram-token; then
         as_custode podman secret rm custode-telegram-token

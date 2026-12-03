@@ -1608,5 +1608,5 @@ venv\Scripts\python seed.py
 
 ---
 
-*Documentazione MedInventory v3.1.0*
+*Documentazione MedInventory v3.1.1*
 *Studio Bergamaschi*

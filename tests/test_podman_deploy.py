@@ -744,13 +744,29 @@ def test_telegram_off_ordine_e_guardie():
     corpo = _corpo(_leggi(CONFIGURA), "cmd_telegram_off")
     togli = corpo.index("rm -f ")
     ricarica = corpo.index("daemon-reload")
-    riavvia = corpo.index("restart custode-web.service")
+    riavvia = corpo.index("avvia_pod")
     esiste = corpo.index("podman secret exists custode-telegram-token")
     rimuovi = corpo.index("podman secret rm custode-telegram-token")
     assert togli < ricarica < riavvia < esiste < rimuovi
     assert "pod_attivo" in corpo[ricarica:riavvia]
     assert "|| true" not in corpo and "2>/dev/null" not in corpo
     assert corpo.rindex("ok ") > rimuovi
+
+
+def test_mai_riavviare_solo_custode_web():
+    # 3.1.1: riavviare solo custode-web ferma prima tunnel e proxy (Requires=),
+    # poi custode-web, l'ultimo container del pod: Podman ferma il pod e
+    # custode-web non riparte ("Bound to unit custode-pod.service, but unit
+    # isn't active"). Si riavvia sempre il pod intero.
+    testo = _leggi(CONFIGURA)
+    assert "restart custode-web" not in testo
+    assert "restart $WEB_SERVICE" not in testo and 'restart "$WEB_SERVICE"' not in testo
+    corpo = _corpo(testo, "cmd_telegram")
+    ricarica = corpo.index("daemon-reload")
+    riavvia = corpo.index("avvia_pod")
+    assert corpo.index("installa_telegram_dropin") < ricarica < riavvia
+    assert "pod_attivo" in corpo[ricarica:riavvia]
+    assert "restart custode-web" not in _leggi("docs/DEPLOYMENT.md")
 
 
 def test_dropin_residuo_tolto_senza_segreto():

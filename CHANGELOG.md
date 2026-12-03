@@ -6,6 +6,21 @@ Versioning basato su [Semantic Versioning](https://semver.org/lang/it/).
 
 ---
 
+## [3.1.1] - 2026-12-03
+
+### Corretto
+- `configura.sh telegram` e `telegram-off` riavviavano solo `custode-web`:
+  systemd fermava prima tunnel e proxy LAN, `custode-web` restava l'ultimo
+  container del pod, Podman fermava il pod e l'applicazione non ripartiva
+  ("Bound to unit custode-pod.service, but unit isn't active"). Ora
+  riavviano il pod intero tramite `avvia_pod`, come `aggiorna`. Rimedio su
+  un'installazione rimasta spenta: `sudo bash deploy/podman/configura.sh avvia`.
+- `docs/DEPLOYMENT.md` consigliava lo stesso riavvio di `custode-web.service`
+  dopo `toggle_modalita.py` e `cloudflare_mode.py`: ora indica
+  `restart custode-pod.service`.
+
+---
+
 ## [3.1.0] - 2026-12-03
 
 ### Aggiunto
