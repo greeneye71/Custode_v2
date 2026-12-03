@@ -14,7 +14,15 @@
             {% else %}
             &middot; {{ trovati }} con apparecchio trovato, {{ nuovi }} da associare
             {% endif %}
+            {% if import_rec.conferma_automatica %}<span class="badge bg-info text-dark ms-1">Automatico</span>{% endif %}
+            {% if import_rec.annullato_il %}<span class="badge bg-dark ms-1">Annullato</span>{% endif %}
         </p>
+        {% if import_rec.email_from %}
+        <p class="text-muted mb-0">
+            Mittente: <strong>{{ import_rec.email_from }}</strong>
+            {% if riconoscimento_motivo %}&middot; Riconoscimento: {{ riconoscimento_motivo }}{% endif %}
+        </p>
+        {% endif %}
     </div>
 </div>
 

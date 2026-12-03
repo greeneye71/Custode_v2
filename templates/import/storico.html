@@ -26,6 +26,7 @@
                         <th>Errori</th>
                         <th>Stato</th>
                         <th>Utente</th>
+                        <th></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -52,12 +53,19 @@
                             {% else %}
                             <span class="badge bg-info">{{ imp.stato }}</span>
                             {% endif %}
+                            {% if imp.conferma_automatica %}<span class="badge bg-info text-dark">Automatico</span>{% endif %}
+                            {% if imp.annullato_il %}<span class="badge bg-dark">Annullato</span>{% endif %}
                         </td>
                         <td><small>{{ imp.utente_nome or '-' }}</small></td>
+                        <td>
+                            {% if imp.id in annullabili %}
+                            <a href="{{ url_for('import.annulla_conferma', id=imp.id) }}" class="btn btn-sm btn-outline-danger">Annulla</a>
+                            {% endif %}
+                        </td>
                     </tr>
                     {% else %}
                     <tr>
-                        <td colspan="9" class="text-center text-muted py-4">
+                        <td colspan="10" class="text-center text-muted py-4">
                             Nessuna importazione effettuata
                         </td>
                     </tr>

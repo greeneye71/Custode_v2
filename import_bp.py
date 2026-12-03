@@ -10,6 +10,7 @@ import logging
 import os
 import time
 import uuid
+from datetime import datetime, timezone
 
 from flask import (
     Blueprint, jsonify, render_template, request, redirect, url_for,
@@ -18,14 +19,16 @@ from flask import (
 from werkzeug.utils import secure_filename
 
 import allegati
+import annulla_import
 import coda_import
 from import_esecuzione import (DOC_TYPE_LABELS, Esecutore, Scelte, esegui_import,
                                chiudi_import, ImportNonEseguibile,
                                _rimuovi_file_copiati)  # noqa: F401
 from auth import login_required
+from riconoscimento_struttura import Riconoscimento
 from models import (query_one, query_all, execute, log_attivita, upload_subdir,
                     nome_file_unico, apparecchio_accessibile,
-                    filtro_divisione, scegli_apparecchio)
+                    filtro_divisione, scegli_apparecchio, get_db, transazione)
 
 import_bp = Blueprint('import', __name__)
 logger = logging.getLogger('medinventory.import')
@@ -886,7 +889,12 @@ def preview(id):
     if div_attiva and div_attiva.get('id') != 'tutte':
         divisione_attiva_id = div_attiva.get('id')
 
+    riconoscimento_motivo = None
+    if import_rec.get('email_from') and import_rec.get('riconoscimento'):
+        riconoscimento_motivo = Riconoscimento.da_json(import_rec['riconoscimento']).motivo
+
     return render_template('import/preview.html',
+                           riconoscimento_motivo=riconoscimento_motivo,
                            import_rec=import_rec, rows=rows,
                            nuovi=nuovi, trovati=trovati,
                            tipo_label=tipo_label,
@@ -990,7 +998,92 @@ def storico():
             LIMIT 50""",
         parametri
     )
-    return render_template('import/storico.html', imports=imports)
+    adesso = _adesso_utc()
+    puo_annullare = g.user['ruolo'] in _RUOLI_ANNULLA
+    annullabili = {
+        imp['id'] for imp in imports
+        if puo_annullare and imp.get('conferma_automatica') and not imp.get('annullato_il')
+        and annulla_import.entro_finestra(imp.get('completed_at'), adesso)
+    }
+    return render_template('import/storico.html', imports=imports, annullabili=annullabili)
+
+
+# ============================================================================
+# ANNULLAMENTO di un import confermato automaticamente
+# ============================================================================
+
+_RUOLI_ANNULLA = ('superadmin', 'admin')
+
+
+def _adesso_utc():
+    """Ora UTC senza fuso, confrontabile con datetime('now') di SQLite."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _import_annullabile_in_scope(import_id):
+    """Il record, se e' nel perimetro di chi chiede e il ruolo puo' annullare."""
+    if g.user['ruolo'] not in _RUOLI_ANNULLA:
+        return None
+    return get_import_in_scope(import_id)
+
+
+def _rimuovi_allegati_annullati(percorsi):
+    """Toglie dal disco gli allegati delle righe cancellate, dopo il commit.
+
+    Solo sotto UPLOADS_PATH; un errore finisce nel log e non nella risposta:
+    l'annullamento e' gia' avvenuto.
+    """
+    base = os.path.realpath(current_app.config['UPLOADS_PATH'])
+    for relativo in percorsi:
+        percorso = os.path.realpath(os.path.join(base, relativo))
+        if os.path.commonpath([base, percorso]) != base:
+            logger.warning("Allegato fuori da uploads non rimosso: %s", relativo)
+            continue
+        try:
+            os.remove(percorso)
+        except OSError:
+            logger.warning("Allegato di import annullato non rimosso: %s", relativo)
+
+
+@import_bp.route('/import/<int:id>/annulla')
+@login_required
+def annulla_conferma(id):
+    """Pagina di conferma: cosa verrebbe cancellato e cosa lo impedisce."""
+    import_rec = _import_annullabile_in_scope(id)
+    if not import_rec:
+        flash('Import non trovato.', 'danger')
+        return redirect(url_for('import.upload'))
+    valutazione = annulla_import.valuta(get_db(), id, _adesso_utc())
+    return render_template('import/annulla.html', import_rec=import_rec,
+                           v=valutazione, tipo_label=DOC_TYPE_LABELS.get(
+                               import_rec['tipo_import'], import_rec['tipo_import']),
+                           finestra_giorni=annulla_import.FINESTRA_GIORNI)
+
+
+@import_bp.route('/import/<int:id>/annulla', methods=['POST'])
+@login_required
+def annulla_esegui(id):
+    """Cancella le righe inserite da un import automatico (eccezione al soft delete)."""
+    import_rec = _import_annullabile_in_scope(id)
+    if not import_rec:
+        flash('Import non trovato.', 'danger')
+        return redirect(url_for('import.upload'))
+    try:
+        with transazione():
+            valutazione, file = annulla_import.annulla(get_db(), id, _adesso_utc())
+            log_attivita(g.user['id'], 'import_annullato', 'import_history', id,
+                         f"{len(valutazione.apparecchi)} apparecchi, "
+                         f"{len(valutazione.verifiche)} verifiche cancellati",
+                         request.remote_addr, struttura_id=import_rec['struttura_id'])
+    except annulla_import.AnnullamentoRifiutato as e:
+        for motivo in e.motivi:
+            flash(motivo, 'warning')
+        return redirect(url_for('import.annulla_conferma', id=id))
+    _rimuovi_allegati_annullati(file)
+    flash(f"Import annullato: {len(valutazione.apparecchi)} apparecchi, "
+          f"{len(valutazione.verifiche)} verifiche, "
+          f"{len(valutazione.manutenzioni)} manutenzioni cancellati.", 'success')
+    return redirect(url_for('import.storico'))
 
 
 # ============================================================================

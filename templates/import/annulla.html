@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Annulla Import - {{ app_name }}{% endblock %}
+
+{% block content %}
+<div class="page-header d-flex justify-content-between align-items-center">
+    <div>
+        <h2><i class="bi bi-arrow-counterclockwise me-2"></i>Conferma annullamento</h2>
+        <p class="text-muted mb-0">
+            File: <strong>{{ import_rec.filename }}</strong>
+            &middot; Tipo: <span class="badge bg-primary">{{ tipo_label }}</span>
+            &middot; Confermato il {{ import_rec.completed_at or '-' }}
+            {% if import_rec.conferma_automatica %}<span class="badge bg-info text-dark ms-1">Automatico</span>{% endif %}
+            {% if import_rec.annullato_il %}<span class="badge bg-dark ms-1">Annullato</span>{% endif %}
+        </p>
+    </div>
+    <a href="{{ url_for('import.storico') }}" class="btn btn-outline-secondary">
+        <i class="bi bi-arrow-left me-1"></i> Storico
+    </a>
+</div>
+
+<div class="alert alert-secondary">
+    Un import confermato automaticamente si puo' annullare entro {{ finestra_giorni }} giorni:
+    le righe che ha inserito vengono <strong>cancellate definitivamente</strong>, come se non
+    fossero mai state importate.
+</div>
+
+{% if v.motivi %}
+<div class="alert alert-warning">
+    <p class="fw-medium mb-2"><i class="bi bi-exclamation-triangle me-2"></i>L'import non si puo' annullare:</p>
+    <ul class="mb-0">
+        {% for motivo in v.motivi %}<li>{{ motivo }}</li>{% endfor %}
+    </ul>
+</div>
+{% endif %}
+
+<div class="card mb-3">
+    <div class="card-header">Righe che verrebbero cancellate</div>
+    <div class="card-body">
+        {% if not v.apparecchi and not v.verifiche and not v.manutenzioni %}
+        <p class="text-muted mb-0">Nessuna riga inserita da questo import.</p>
+        {% endif %}
+        {% if v.apparecchi %}
+        <h6>Apparecchi ({{ v.apparecchi|length }})</h6>
+        <ul>
+            {% for a in v.apparecchi %}<li>{{ a.marca }} {{ a.modello }} &middot; matricola {{ a.matricola }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+        {% if v.verifiche %}
+        <h6>Verifiche ({{ v.verifiche|length }})</h6>
+        <ul>
+            {% for r in v.verifiche %}<li>{{ r.data_verifica }} &middot; {{ r.esito }} &middot; {{ r.marca }} {{ r.modello }} ({{ r.matricola }})</li>{% endfor %}
+        </ul>
+        {% endif %}
+        {% if v.manutenzioni %}
+        <h6>Manutenzioni ({{ v.manutenzioni|length }})</h6>
+        <ul class="mb-0">
+            {% for r in v.manutenzioni %}<li>{{ r.data_intervento }} &middot; {{ r.tipo }} &middot; {{ r.marca }} {{ r.modello }} ({{ r.matricola }})</li>{% endfor %}
+        </ul>
+        {% endif %}
+    </div>
+</div>
+
+{% if v.aggiornati %}
+<div class="card mb-3">
+    <div class="card-header">Schede esistenti aggiornate (non vengono ripristinate)</div>
+    <div class="card-body">
+        <ul class="mb-0">
+            {% for a in v.aggiornati %}<li>{{ a.marca }} {{ a.modello }} &middot; matricola {{ a.matricola }}</li>{% endfor %}
+        </ul>
+    </div>
+</div>
+{% endif %}
+
+{% if v.annullabile %}
+<form method="POST" action="{{ url_for('import.annulla_esegui', id=import_rec.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn btn-danger">
+        <i class="bi bi-trash me-1"></i> Annulla import
+    </button>
+</form>
+{% endif %}
+{% endblock %}
