@@ -71,12 +71,21 @@ def amb(app, monkeypatch):
                 "primo_accesso) VALUES ('admin@alfa.it',?,'A','A','admin',?,0)", (pw, alfa))
         execute("INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,primo_accesso) "
                 "VALUES ('super@sys.it',?,'S','S','superadmin',0)", (pw,))
+        execute("INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,struttura_id,"
+                "primo_accesso) VALUES ('admin@beta.it',?,'A','B','admin',?,0)", (pw, beta))
+        ute = execute(
+            "INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,struttura_id,"
+            "primo_accesso) VALUES ('utente@alfa.it',?,'U','A','utente',?,0)",
+            (pw, alfa)).lastrowid
+        execute("INSERT INTO utenti_divisioni (utente_id,divisione_id,ruolo_divisione) "
+                "VALUES (?,?,'utente')", (ute, a1))
     yield {'alfa': alfa, 'a1': a1, 'beta': beta, 'b1': b1, 'tec': tec}
     coda_import.azzera()
 
 
 def _import(app, amb, struttura=None, divisione=None, stato='pending', errori=None,
-            dati_letti=None, motivo='nessuna struttura corrisponde', proposta=None):
+            dati_letti=None, motivo='nessuna struttura corrisponde', proposta=None,
+            tipo='inventario'):
     """Un import email con il suo file sotto uploads; restituisce l'id."""
     from models import execute
     uploads = app.config['UPLOADS_PATH']
@@ -96,9 +105,9 @@ def _import(app, amb, struttura=None, divisione=None, stato='pending', errori=No
         return execute(
             "INSERT INTO import_history (tipo_import, filename, filepath, tipo_documento, "
             "divisione_id, struttura_id, email_from, email_subject, stato, errori_dettaglio, "
-            "imported_by, riconoscimento) VALUES ('inventario','inv.csv',?,'csv',?,?,"
+            "imported_by, riconoscimento) VALUES (?,'inv.csv',?,'csv',?,?,"
             "'tec@ditta.it','Inventario',?,?,?,?)",
-            (relativo, divisione, struttura, stato, errori, amb['tec'],
+            (tipo, relativo, divisione, struttura, stato, errori, amb['tec'],
              json.dumps(ric))).lastrowid
 
 
@@ -290,3 +299,62 @@ def test_avvia_analisi_dopo_riaccensione_ia(client, app, amb):
     rec = _rec(app, iid)
     assert rec['stato'] == 'completed' and _n_preview(app, iid) > 0
     assert rec['completed_at'] is None and rec['conferma_automatica'] == 0
+
+
+def test_verbale_email_senza_righe_non_si_rianalizza(client, app, amb):
+    iid = _import(app, amb, struttura=amb['alfa'], divisione=amb['a1'],
+                  tipo='verbale_email', errori='In attesa di revisione manuale')
+    entra(client, 'admin@alfa.it')
+    pagina = client.get(f'/import/{iid}/preview').get_data(as_text=True)
+    assert 'Avvia analisi' not in pagina
+    client.post(f'/import/{iid}/avvia-analisi')
+    from import_email import avvia_analisi_email
+    with app.app_context():
+        assert avvia_analisi_email(app, iid) is False
+    rec = _rec(app, iid)
+    assert (rec['stato'], rec['tipo_import']) == ('pending', 'verbale_email')
+    assert _n_preview(app, iid) == 0
+
+
+def test_pending_senza_motivo_non_e_fermo(client, app, amb):
+    iid = _import(app, amb, struttura=amb['alfa'], divisione=amb['a1'])
+    entra(client, 'admin@alfa.it')
+    assert 'Avvia analisi' not in client.get(f'/import/{iid}/preview').get_data(as_text=True)
+    client.post(f'/import/{iid}/avvia-analisi')
+    assert _rec(app, iid)['stato'] == 'pending' and _n_preview(app, iid) == 0
+
+
+@pytest.mark.parametrize('email', ['admin@beta.it', 'utente@alfa.it'])
+def test_altri_rifiutati_su_divisione_e_avvio(client, app, amb, email):
+    senza_div = _import(app, amb, struttura=amb['alfa'], stato='completed')
+    fermo = _import(app, amb, struttura=amb['alfa'], divisione=amb['a1'], errori='coda')
+    entra(client, email)
+    client.post(f'/import/{senza_div}/divisione', data={'divisione_id': amb['a1']})
+    client.post(f'/import/{fermo}/avvia-analisi')
+    assert _rec(app, senza_div)['divisione_id'] is None
+    assert _rec(app, fermo)['stato'] == 'pending' and _n_preview(app, fermo) == 0
+
+
+def test_divisione_rifiutata_su_import_confermato(client, app, amb):
+    from models import execute
+    iid = _import(app, amb, struttura=amb['alfa'], stato='completed')
+    with app.app_context():
+        execute("UPDATE import_history SET completed_at = datetime('now') WHERE id = ?",
+                (iid,))
+    entra(client, 'admin@alfa.it')
+    client.post(f'/import/{iid}/divisione', data={'divisione_id': amb['a1']})
+    assert _rec(app, iid)['divisione_id'] is None
+
+
+def test_avvio_che_solleva_non_lascia_processing(client, app, amb, monkeypatch):
+    from import_email import MESSAGGIO_AVVIO_FALLITO
+
+    def _esplode(*a, **k):
+        raise RuntimeError('thread non avviato')
+    monkeypatch.setattr(coda_import, 'avvia', _esplode)
+    iid = _import(app, amb, struttura=amb['alfa'], divisione=amb['a1'], errori='coda')
+    entra(client, 'admin@alfa.it')
+    client.post(f'/import/{iid}/avvia-analisi')
+    rec = _rec(app, iid)
+    assert (rec['stato'], rec['errori_dettaglio']) == ('pending', MESSAGGIO_AVVIO_FALLITO)
+    assert coda_import.stato() == (0, {})

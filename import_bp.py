@@ -897,7 +897,7 @@ def preview(id):
 
     return render_template('import/preview.html',
                            riconoscimento_motivo=riconoscimento_motivo,
-                           **_riquadri_email(import_rec, rows, ric),
+                           **_riquadri_email(import_rec, ric),
                            import_rec=import_rec, rows=rows,
                            nuovi=nuovi, trovati=trovati,
                            tipo_label=tipo_label,
@@ -906,13 +906,15 @@ def preview(id):
                            divisione_attiva_id=divisione_attiva_id)
 
 
-def _riquadri_email(import_rec, rows, ric):
+def _riquadri_email(import_rec, ric):
     """I dati dei riquadri dell'anteprima per gli import arrivati dalla posta.
 
     - da assegnare: import senza struttura, solo per il superadmin;
     - divisione da scegliere: inventario con struttura e senza divisione;
-    - fermo prima dell'analisi: `pending`, con struttura e senza righe.
+    - fermo prima dell'analisi: vedi import_email.fermo_prima_dell_analisi.
     """
+    import import_email
+
     ruolo = g.user['ruolo']
     gestisce = ruolo in ('admin', 'tecnico', 'superadmin')
     email = bool(import_rec.get('email_from'))
@@ -938,15 +940,20 @@ def _riquadri_email(import_rec, rows, ric):
 
     if sid is None or not gestisce:
         return dati
-    if (import_rec['tipo_import'] == 'inventario' and import_rec['divisione_id'] is None
-            and not import_rec['completed_at']):
+    if _divisione_da_scegliere(import_rec):
         dati['divisioni_da_scegliere'] = query_all(
             "SELECT id, nome FROM divisioni WHERE attiva = 1 AND struttura_id = ? ORDER BY nome",
             (sid,))
-    dati['fermo'] = (email and import_rec['stato'] == 'pending' and not rows
-                     and not import_rec.get('attesa_inventario_fino')
-                     and not import_rec.get('annullato_il'))
+    dati['fermo'] = import_email.fermo_prima_dell_analisi(import_rec)
     return dati
+
+
+def _divisione_da_scegliere(rec):
+    """Inventario email con struttura, senza divisione, non ancora confermato."""
+    return (bool(rec.get('email_from')) and rec['tipo_import'] == 'inventario'
+            and rec['struttura_id'] is not None and rec['divisione_id'] is None
+            and not rec['completed_at'] and rec['stato'] in ('pending', 'completed')
+            and not rec.get('annullato_il'))
 
 
 def _form_int(nome):
@@ -1000,7 +1007,7 @@ def scegli_divisione(id):
     if not rec or not _ruolo_vede_ogni_divisione():
         flash('Import non trovato.', 'danger')
         return redirect(url_for('import.upload'))
-    if rec['struttura_id'] is None or rec['divisione_id'] is not None:
+    if not _divisione_da_scegliere(rec):
         flash('La divisione di questo import non si può scegliere.', 'warning')
         return redirect(url_for('import.preview', id=id))
     div = divisione_accessibile(_form_int('divisione_id'))

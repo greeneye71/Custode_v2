@@ -635,6 +635,26 @@ def _elabora_allegati(msg, ctx):
 # ---------------------------------------------------------------------------
 
 MESSAGGIO_CODA_PIENA = "Analisi non avviata: troppe analisi in corso. Riprova."
+MESSAGGIO_ASSEGNATO = "Struttura assegnata: analisi da avviare."
+MESSAGGIO_AVVIO_FALLITO = "Analisi non avviata: errore all'avvio. Riprova."
+
+
+def fermo_prima_dell_analisi(rec) -> bool:
+    """Vero per un import email fermato prima dell'analisi, che si puo' avviare.
+
+    Serve un motivo dell'arresto in `errori_dettaglio` (IA non utilizzabile,
+    coda piena, struttura appena assegnata) e nessuna riga. I verbali email
+    sono esclusi: un verbale `pending` senza righe e' gia' stato analizzato
+    (l'IA non ha trovato interventi) e rianalizzarlo lo riclassificherebbe,
+    togliendolo dalla coda email e pagando una seconda analisi.
+    """
+    if (rec is None or not rec['email_from'] or not rec['riconoscimento']
+            or rec['tipo_import'] == 'verbale_email' or rec['stato'] != 'pending'
+            or rec['struttura_id'] is None or not rec['errori_dettaglio']
+            or rec['annullato_il'] or rec['attesa_inventario_fino']):
+        return False
+    return query_one("SELECT 1 FROM import_preview WHERE import_id = ? LIMIT 1",
+                     (rec['id'],)) is None
 
 
 class AssegnazioneRifiutata(ValueError):
@@ -675,15 +695,18 @@ def assegna_struttura(import_id: int, struttura_id: int, divisione_id: int | Non
         raise AssegnazioneRifiutata("File dell'import non trovato.")
 
     cartella, prefisso = upload_subdir('import', struttura_id)
-    nome = os.path.basename(origine)
+    # Nome nuovo: due assegnazioni concorrenti dello stesso import non devono
+    # scrivere (e la perdente cancellare) lo stesso file.
+    nome = nome_file_unico(rec['filename'])
     destinazione = os.path.join(cartella, nome)
     shutil.copyfile(origine, destinazione)
     try:
         with transazione():
             cur = execute(
-                "UPDATE import_history SET struttura_id = ?, divisione_id = ?, filepath = ? "
-                "WHERE id = ? AND struttura_id IS NULL",
-                (struttura_id, divisione_id, f'{prefisso}/{nome}', import_id))
+                "UPDATE import_history SET struttura_id = ?, divisione_id = ?, filepath = ?, "
+                "errori_dettaglio = ? WHERE id = ? AND struttura_id IS NULL",
+                (struttura_id, divisione_id, f'{prefisso}/{nome}', MESSAGGIO_ASSEGNATO,
+                 import_id))
             if cur.rowcount != 1:
                 raise AssegnazioneRifiutata('Import non trovato o già assegnato.')
             destino = struttura['nome'] + (f"/{divisione['nome']}" if divisione else '')
@@ -703,7 +726,7 @@ def assegna_struttura(import_id: int, struttura_id: int, divisione_id: int | Non
 def avvia_analisi_email(app, import_id: int) -> bool:
     """Fa partire l'analisi di un import email fermo prima dell'analisi.
 
-    Solo import email `pending`, con struttura e senza righe. Le stesse regole
+    Solo gli import di `fermo_prima_dell_analisi`. Le stesse regole
     dell'import manuale: IA della struttura configurata (interruttore del
     principale compreso) e slot prenotato prima di partire. Su False il motivo
     e' in `errori_dettaglio`. L'esito resta sempre in anteprima.
@@ -711,11 +734,7 @@ def avvia_analisi_email(app, import_id: int) -> bool:
     import import_bp
 
     rec = query_one("SELECT * FROM import_history WHERE id = ?", (import_id,))
-    if (rec is None or not rec['email_from'] or rec['stato'] != 'pending'
-            or rec['struttura_id'] is None or rec['annullato_il']
-            or rec['attesa_inventario_fino']):
-        return False
-    if query_one("SELECT 1 FROM import_preview WHERE import_id = ? LIMIT 1", (import_id,)):
+    if not fermo_prima_dell_analisi(rec):
         return False
 
     sid = rec['struttura_id']
@@ -749,8 +768,13 @@ def avvia_analisi_email(app, import_id: int) -> bool:
                   rec['imported_by'], None, uploads_path, sid, None, 'email', tipo),
             nome=f'import-{import_id}')
     except Exception:
+        # Nessun thread partito: il record torna fermo, con il motivo, invece
+        # di restare 'processing' per sempre.
+        logger.exception("Analisi dell'import %s non avviata", import_id)
         coda_import.rilascia(sid)
-        raise
+        execute("UPDATE import_history SET stato = 'pending', errori_dettaglio = ? "
+                "WHERE id = ? AND stato = 'processing'", (MESSAGGIO_AVVIO_FALLITO, import_id))
+        return False
     return True
 
 
