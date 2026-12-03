@@ -135,18 +135,27 @@ def check_emails_for_division(email_cfg, app_config, db_path):
             single_struttura=(app_config or {}).get('single_struttura', False)
         )
 
+        import import_email
         for msg_id in msg_ids:
             try:
-                _process_email(
-                    mail, msg_id, divisione_id, cfg_ia,
-                    uploads_dir, db_path, account, app_config=app_config,
-                    struttura_id=struttura_id, uploads_rel=uploads_rel
-                )
+                # Mittente ammesso: import automatico (3.0.0). Struttura unica
+                # e mittente non ammesso: il flusso dei verbali di sempre.
+                esito = import_email.elabora_messaggio(
+                    mail, msg_id, app_config, struttura_fissa=struttura_id)
+                if esito == import_email.VECCHIO_FLUSSO:
+                    _process_email(
+                        mail, msg_id, divisione_id, cfg_ia,
+                        uploads_dir, db_path, account, app_config=app_config,
+                        struttura_id=struttura_id, uploads_rel=uploads_rel
+                    )
             except Exception as e:
                 # Il messaggio resta UNSEEN e viene ritentato al giro dopo:
                 # la ricerca e' su UNSEEN, e con il vecchio fetch RFC822 —
                 # che segna \Seen da solo — un errore qui perdeva il verbale.
                 logger.error(f"Errore processando email {msg_id} per {account}: {e}")
+                continue
+            if esito == import_email.RIPROVA:
+                # Coda piena o IA di sistema non pronta: resta non letto.
                 continue
             _segna_letta(mail, msg_id, account)
 
@@ -753,22 +762,11 @@ def check_all_emails(app):
         return
 
     # L'account IMAP è configurato a livello globale, quindi non porta con sé una
-    # struttura. Se il deployment ne ha una sola, i verbali sono suoi: senza questa
-    # attribuzione i record finirebbero con struttura_id NULL e la coda email
-    # resterebbe invisibile a ogni utente (che filtra per struttura).
+    # struttura. Con una sola struttura attiva i messaggi sono suoi (struttura
+    # fissa); con più strutture (None) la struttura di ogni allegato la
+    # riconosce import_email, solo per i mittenti ammessi. Fino alla 2.9.x qui
+    # l'import si sospendeva: il vecchio flusso non sapeva attribuire i verbali.
     struttura_id = _struttura_unica(db_path)
-    if struttura_id is None:
-        # Fino alla 2.7.1 qui si proseguiva con struttura_id None: i verbali
-        # finivano senza attribuzione e _find_apparecchio() cercava la matricola
-        # su tutto il database, scrivendo manutenzioni e verifiche
-        # sull'apparecchio di un'altra struttura. Meglio non importare nulla.
-        logger.error(
-            "IMAP globale con più strutture attive (o nessuna): import email "
-            "sospeso. I verbali non sarebbero attribuibili a una struttura e "
-            "potrebbero finire sugli apparecchi di un'altra. Configurare "
-            "l'import per struttura."
-        )
-        return
 
     email_cfg = {
         'id': None,

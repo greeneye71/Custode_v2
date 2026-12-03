@@ -292,6 +292,12 @@ class _ImapFinto:
     def search(self, *a):
         return 'OK', [b'1']
 
+    def fetch(self, msg_id, parti):
+        # Mittente sconosciuto con struttura unica: il messaggio resta sul
+        # vecchio flusso (_process_email), che e' quello sotto test qui.
+        return 'OK', [(b'1 (BODY[] {1})',
+                       b'From: ignoto@altrove.it\r\nSubject: verbale\r\n\r\ntesto\r\n')]
+
     def store(self, *a):
         return 'OK', []
 

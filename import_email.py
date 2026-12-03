@@ -11,10 +11,13 @@ Qui non parte nessuna mail: chi chiama raccoglie le `VoceFile` e compone i
 riepiloghi. Richiede un contesto applicativo (database, configurazione).
 """
 
+import hashlib
+import io
 import json
 import logging
 import os
 import shutil
+import sqlite3
 import tempfile
 import time
 import uuid
@@ -22,20 +25,31 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from flask import current_app
+from werkzeug.datastructures import FileStorage
 from werkzeug.utils import secure_filename
 
 import ai_service
+import allegati
 import coda_import
 import email_monitor
 from conferma_automatica import anomalie_bloccanti, conferma, solo_matricole_mancanti
 from import_esecuzione import Esecutore, ImportNonEseguibile
-from models import (execute, nome_file_unico, query_all, query_one,
+from models import (execute, log_attivita, nome_file_unico, query_all, query_one,
                     registra_uso_principale, upload_subdir)
 from riconoscimento_struttura import (Mittente, Riconoscimento, StrutturaCandidata,
-                                      interpreta_risposta, riconosci)
-from riepilogo_import_email import VoceFile
+                                      indirizzo_mittente, interpreta_risposta, perimetro,
+                                      riconosci, trova_mittente)
+from riepilogo_import_email import RiepilogoMessaggio, VoceFile, invia_riepiloghi
 
 logger = logging.getLogger('medinventory.import_email')
+
+# Esiti di elabora_messaggio: chi chiama segna letto solo FATTO, e con
+# VECCHIO_FLUSSO passa il messaggio a email_monitor._process_email.
+VECCHIO_FLUSSO, FATTO, RIPROVA = 'vecchio_flusso', 'fatto', 'riprova'
+
+# Prima gli inventari, in fondo le verifiche: cosi' le matricole nuove
+# esistono gia' quando arrivano le verifiche dello stesso messaggio.
+_ORDINE_TIPI = {'inventario': 0, 'verifica_elettrica': 2}
 
 MAX_ALLEGATI = 10
 MAX_BYTE_ALLEGATO = 32 * 1024 * 1024
@@ -438,3 +452,172 @@ def _analizza_e_decidi(fr, ctx, cfg, usa_principale, uso_analisi, inventari_conf
     # 7. Resta in anteprima.
     return VoceFile(a.filename, 'da_confermare', import_id=import_id, tipo=tipo,
                     motivo=ric.motivo, anomalie=testi)
+
+
+# ---------------------------------------------------------------------------
+# Messaggio
+# ---------------------------------------------------------------------------
+
+def prepara_allegati(msg) -> tuple[list[AllegatoEmail], list[VoceFile]]:
+    """Gli allegati da elaborare e le voci di quelli lasciati fuori.
+
+    Le immagini (loghi delle firme) si saltano in silenzio e non contano nel
+    limite di MAX_ALLEGATI.
+    """
+    from import_bp import ALLOWED_IMPORT_EXT
+
+    ammessi, voci = [], []
+    for parte in msg.walk():
+        if parte.is_multipart():
+            continue
+        nome = parte.get_filename()
+        if not nome:
+            continue
+        if parte.get_content_maintype() == 'image':
+            continue
+        nome = email_monitor._decode_header(nome) or nome
+        ext = allegati.estensione(nome)
+        if ext not in ALLOWED_IMPORT_EXT:
+            voci.append(VoceFile(nome, 'ignorato', nota='formato non supportato'))
+            continue
+        dati = parte.get_payload(decode=True) or b''
+        if len(dati) > MAX_BYTE_ALLEGATO:
+            voci.append(VoceFile(nome, 'scartato', nota=(
+                f'file oltre i {MAX_BYTE_ALLEGATO // (1024 * 1024)} MB')))
+            continue
+        errore = allegati.verifica(FileStorage(io.BytesIO(dati), filename=nome),
+                                   ALLOWED_IMPORT_EXT)
+        if errore is not None:
+            voci.append(VoceFile(nome, 'scartato', nota=errore))
+            continue
+        if len(ammessi) >= MAX_ALLEGATI:
+            voci.append(VoceFile(nome, 'ignorato',
+                                 nota=f'oltre i {MAX_ALLEGATI} allegati per mail'))
+            continue
+        ammessi.append(AllegatoEmail(nome, dati, ext, hashlib.sha256(dati).hexdigest()))
+    return ammessi, voci
+
+
+def gia_ricevuto(hash_sha256: str, mittente: Mittente, struttura_ids: list[int]) -> bool:
+    """Lo stesso file e' gia' stato importato (e non annullato ne' fallito)?
+
+    Conta un import di una struttura del perimetro del mittente, oppure uno
+    ancora senza struttura arrivato dallo stesso mittente.
+    """
+    condizione, parametri = "(struttura_id IS NULL AND imported_by = ?)", [mittente.id]
+    if struttura_ids:
+        segnaposto = ','.join('?' * len(struttura_ids))
+        condizione = f"(struttura_id IN ({segnaposto}) OR {condizione})"
+        parametri = [*struttura_ids, mittente.id]
+    riga = query_one(
+        "SELECT 1 FROM import_history WHERE hash_sha256 = ? AND stato != 'failed' "
+        f"AND annullato_il IS NULL AND {condizione} LIMIT 1",
+        (hash_sha256, *parametri))
+    return riga is not None
+
+
+def _pulisci(riconosciuti):
+    for fr in riconosciuti:
+        shutil.rmtree(os.path.dirname(fr.percorso_tmp), ignore_errors=True)
+
+
+def elabora_messaggio(mail, msg_id, app_config: dict,
+                      struttura_fissa: int | None = None) -> str:
+    """Un messaggio della casella, dal mittente al riepilogo.
+
+    Restituisce VECCHIO_FLUSSO (struttura unica e mittente non ammesso: ci
+    pensa email_monitor._process_email), FATTO (il messaggio si segna letto)
+    o RIPROVA (resta non letto e torna al giro dopo). Solleva se il messaggio
+    non si scarica.
+    """
+    msg = email_monitor._scarica_messaggio(mail, msg_id)
+    oggetto = email_monitor._decode_header(msg['Subject']) or '(nessun oggetto)'
+    indirizzo = indirizzo_mittente(email_monitor._decode_header(msg['From']) or '')
+    ricevuto_il = msg['Date'] or datetime.now().strftime('%d/%m/%Y %H:%M')
+    db_path = current_app.config['DATABASE_PATH']
+
+    conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        mittente = trova_mittente(conn, indirizzo)
+        if mittente is None:
+            if struttura_fissa is not None:
+                return VECCHIO_FLUSSO
+            mostrato = indirizzo or '(indirizzo illeggibile)'
+            log_attivita(None, 'email_mittente_rifiutato', 'email', None,
+                         f"{mostrato}: {oggetto}", struttura_id=None)
+            invia_riepiloghi(app_config, conn, RiepilogoMessaggio(
+                mostrato, None, oggetto, ricevuto_il, [], rifiutato=True), None)
+            return FATTO
+
+        cfg_sistema = ai_service.get_ai_config(struttura_id=None, config=app_config)
+        ok, errore = ai_service.check_ai_configured(cfg_ia=cfg_sistema, uso='email')
+        if not ok:
+            logger.info("Messaggio %s rimandato, IA di sistema non pronta: %s",
+                        msg_id, errore)
+            return RIPROVA
+
+        ctx = ContestoMessaggio(
+            mittente=mittente, perimetro=perimetro(conn, mittente, struttura_fissa),
+            oggetto=oggetto, indirizzo=indirizzo, app_config=app_config,
+            cfg_sistema=cfg_sistema, struttura_fissa=struttura_fissa,
+            uploads_path=current_app.config['UPLOADS_PATH'], db_path=db_path)
+        voci, esito = _elabora_allegati(msg, ctx)
+
+        if voci:
+            invia_riepiloghi(app_config, conn, RiepilogoMessaggio(
+                mittente.email, mittente.nome or None, oggetto, ricevuto_il, voci),
+                mittente.email)
+        return esito
+    finally:
+        conn.close()
+
+
+def _elabora_allegati(msg, ctx):
+    """(voci, esito): doppioni, riconoscimenti, poi import in ordine di tipo."""
+    ammessi, voci = prepara_allegati(msg)
+    struttura_ids = [s.id for s in ctx.perimetro]
+
+    da_riconoscere, visti = [], set()
+    for a in ammessi:
+        if a.hash_sha256 in visti or gia_ricevuto(a.hash_sha256, ctx.mittente,
+                                                  struttura_ids):
+            voci.append(VoceFile(a.filename, 'gia_ricevuto', nota='già ricevuto'))
+            continue
+        visti.add(a.hash_sha256)
+        da_riconoscere.append(a)
+
+    riconosciuti = []
+    esito = FATTO
+    try:
+        for a in da_riconoscere:
+            try:
+                riconosciuti.append(riconosci_file(a, ctx))
+            except Exception as e:
+                logger.error("Riconoscimento di %s non riuscito: %s",
+                             a.filename, type(e).__name__)
+                voci.append(VoceFile(a.filename, 'fallito',
+                                     nota='errore durante il riconoscimento'))
+
+        riconosciuti.sort(key=lambda fr: _ORDINE_TIPI.get(fr.riconoscimento.tipo, 1))
+        inventari_confermati = set()
+        for n, fr in enumerate(riconosciuti):
+            try:
+                voci.append(importa_file(fr, ctx, inventari_confermati))
+            except CodaPiena:
+                voci += [VoceFile(r.allegato.filename, 'rimandato', tipo=r.riconoscimento.tipo,
+                                  nota='coda delle analisi piena: ripreso al prossimo giro')
+                         for r in riconosciuti[n:]]
+                esito = RIPROVA
+                break
+            except Exception as e:
+                logger.error("Import di %s non riuscito: %s",
+                             fr.allegato.filename, type(e).__name__)
+                voci.append(VoceFile(fr.allegato.filename, 'fallito',
+                                     tipo=fr.riconoscimento.tipo,
+                                     nota="errore imprevisto durante l'import"))
+    finally:
+        # importa_file cancella la propria cartella; qui quelle dei file
+        # non arrivati all'import (coda piena, eccezione).
+        _pulisci(riconosciuti)
+    return voci, esito
