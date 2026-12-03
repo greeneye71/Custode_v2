@@ -1036,7 +1036,13 @@ def _rimuovi_allegati_annullati(percorsi):
     base = os.path.realpath(current_app.config['UPLOADS_PATH'])
     for relativo in percorsi:
         percorso = os.path.realpath(os.path.join(base, relativo))
-        if os.path.commonpath([base, percorso]) != base:
+        try:
+            dentro = os.path.commonpath([base, percorso]) == base
+        except ValueError:
+            # Unita' diverse su Windows: di sicuro fuori da uploads. Siamo
+            # dopo il commit, un'eccezione qui darebbe un 500 a cose fatte.
+            dentro = False
+        if not dentro:
             logger.warning("Allegato fuori da uploads non rimosso: %s", relativo)
             continue
         try:

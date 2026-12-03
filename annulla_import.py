@@ -78,6 +78,17 @@ def _conta(conn, sql, parametri):
     return conn.execute(sql, parametri).fetchone()[0]
 
 
+def _modificata_dopo(conn, entita, entita_id):
+    """True se il registro ha, per la riga, una voce diversa dalla creazione.
+
+    Gli id sono AUTOINCREMENT: una voce di registro con questo id non puo'
+    riferirsi a una riga precedente cancellata.
+    """
+    return bool(_conta(conn, "SELECT COUNT(*) FROM log_attivita WHERE entita = ? "
+                             "AND entita_id = ? AND azione != 'creazione'",
+                       (entita, entita_id)))
+
+
 def valuta(conn, import_id, adesso):
     """Cosa cancellerebbe l'annullamento e cosa lo impedisce. Non scrive."""
     rec = conn.execute("SELECT * FROM import_history WHERE id = ?", (import_id,)).fetchone()
@@ -130,13 +141,22 @@ def valuta(conn, import_id, adesso):
         if _conta(conn, "SELECT COUNT(*) FROM verifiche WHERE apparecchio_id = ? "
                         "AND (import_id IS NULL OR import_id != ?)", (app['id'], import_id)):
             motivi.append(f"{nome}: ha verifiche registrate fuori da questo import.")
-        if app['updated_by'] is not None:
+        # updated_by non basta: la fusione riscrive la scheda superstite senza
+        # toccarlo. Qualunque voce di registro diversa dalla creazione
+        # (modifica, fusione, dismissione...) vuol dire che qualcuno ci ha
+        # lavorato sopra.
+        if (app['updated_by'] is not None
+                or _modificata_dopo(conn, 'apparecchi', app['id'])):
             motivi.append(f"{nome}: la scheda e' stata modificata dopo l'import.")
 
     for ver in verifiche:
-        if _conta(conn, "SELECT COUNT(*) FROM log_attivita WHERE azione = 'modifica' "
-                        "AND entita = 'verifiche' AND entita_id = ?", (ver['id'],)):
+        if _modificata_dopo(conn, 'verifiche', ver['id']):
             motivi.append(f"Verifica del {ver['data_verifica']} su {scheda(ver)}: "
+                          "modificata dopo l'import.")
+    for man in manutenzioni:
+        # Anche un verbale caricato dopo passa dalla modifica della manutenzione.
+        if _modificata_dopo(conn, 'manutenzioni', man['id']):
+            motivi.append(f"Manutenzione del {man['data_intervento']} su {scheda(man)}: "
                           "modificata dopo l'import.")
 
     return Valutazione(not motivi, motivi, apparecchi, verifiche, manutenzioni, aggiornati)
@@ -148,8 +168,17 @@ def annulla(conn, import_id, adesso):
     Restituisce (valutazione, percorsi relativi degli allegati da rimuovere
     dopo il commit). Solleva AnnullamentoRifiutato se valuta() lo blocca.
     """
+    # BEGIN IMMEDIATE prima dei controlli: prende subito il lock di scrittura,
+    # cosi' tra la valutazione e le DELETE nessun'altra connessione puo'
+    # aggiungere una manutenzione o modificare una scheda. Se il chiamante ha
+    # gia' una transazione aperta, il lock e' affar suo.
+    aperta_qui = not conn.in_transaction
+    if aperta_qui:
+        conn.execute("BEGIN IMMEDIATE")
     v = valuta(conn, import_id, adesso)
     if not v.annullabile:
+        if aperta_qui:
+            conn.rollback()
         raise AnnullamentoRifiutato(v.motivi)
 
     ids = [a['id'] for a in v.apparecchi]

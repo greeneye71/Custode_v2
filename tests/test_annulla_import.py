@@ -348,3 +348,93 @@ def test_preview_mostra_mittente_e_motivo(client, app, amb):
     pagina = client.get(f"/import/{amb['inv']}/preview").get_data(as_text=True)
     assert 'lab@fornitore.it' in pagina and 'Automatico' in pagina
     assert '&lt;b&gt;Intestazione&lt;/b&gt; riconosciuta' in pagina
+
+
+# ---------------------------------------------------------------------------
+# Correzioni round 1
+# ---------------------------------------------------------------------------
+
+def test_rifiutato_dopo_fusione_su_scheda_importata(conn, amb):
+    """I-1: la fusione non tocca updated_by; senza blocco l'annullamento
+    cancellerebbe la superstite e con lei la scheda preesistente fusa."""
+    from fusione_service import fondi_apparecchi
+    vecchia = conn.execute(
+        "INSERT INTO apparecchi (divisione_id,struttura_id,matricola,marca,modello,stato) "
+        "VALUES (?,?,'MAT-1X','Acme','Uno','funzionante')", (amb['did'], amb['sid'])).lastrowid
+    fondi_apparecchi(conn, amb['mat1'], vecchia)
+    # Come fa la rotta di fusione in apparecchi.py.
+    conn.execute("INSERT INTO log_attivita (utente_id, azione, entita, entita_id, struttura_id) "
+                 "VALUES (?, 'fusione', 'apparecchi', ?, ?)", (amb['admin'], amb['mat1'], amb['sid']))
+    conn.commit()
+    v = valuta(conn, amb['inv'], amb['adesso'])
+    assert not v.annullabile
+    assert any('MAT-1' in m and 'modificata' in m for m in v.motivi)
+    with pytest.raises(AnnullamentoRifiutato):
+        annulla(conn, amb['inv'], amb['adesso'])
+    assert conn.execute("SELECT COUNT(*) FROM apparecchi WHERE id = ?",
+                        (amb['mat1'],)).fetchone()[0] == 1
+
+
+def test_manutenzione_dell_import_modificata_blocca(conn, amb):
+    """I-2: una manutenzione inserita dall'import e poi modificata (anche solo
+    per caricare il verbale) blocca l'annullamento."""
+    mid = conn.execute(
+        "INSERT INTO manutenzioni (apparecchio_id, tipo, data_intervento, import_id) "
+        "VALUES (?, 'preventiva', '2026-11-20', ?)", (amb['mat1'], amb['inv'])).lastrowid
+    conn.commit()
+    assert valuta(conn, amb['inv'], amb['adesso']).annullabile
+    conn.execute("INSERT INTO log_attivita (utente_id, azione, entita, entita_id, struttura_id) "
+                 "VALUES (?, 'modifica', 'manutenzioni', ?, ?)", (amb['admin'], mid, amb['sid']))
+    conn.commit()
+    v = valuta(conn, amb['inv'], amb['adesso'])
+    assert not v.annullabile
+    assert any('Manutenzione' in m and 'MAT-1' in m for m in v.motivi)
+
+
+def test_finestra_al_limite_dei_sette_giorni(conn, amb):
+    """completed_at e' datetime('now') di SQLite (UTC): il confronto e' in UTC."""
+    from datetime import timezone
+    limite = amb['completato'] + timedelta(days=7)
+    assert valuta(conn, amb['inv'], limite).annullabile
+    assert not valuta(conn, amb['inv'], limite + timedelta(seconds=1)).annullabile
+    # Un 'adesso' con fuso viene riportato a UTC prima del confronto.
+    roma = timezone(timedelta(hours=1))
+    assert valuta(conn, amb['inv'],
+                  limite.replace(tzinfo=timezone.utc).astimezone(roma)).annullabile
+
+
+def test_annulla_prende_il_lock_prima_dei_controlli(app, conn, amb, monkeypatch):
+    import sqlite3
+    import annulla_import
+    originale = annulla_import.valuta
+    durante = []
+
+    def spia(c, *a):
+        # Il lock di scrittura deve esserci gia' mentre si controlla.
+        durante.append(c.in_transaction)
+        return originale(c, *a)
+    monkeypatch.setattr(annulla_import, 'valuta', spia)
+    annulla_import.annulla(conn, amb['inv'], amb['adesso'])
+    assert durante == [True]
+    altra = sqlite3.connect(app.config['DATABASE_PATH'], timeout=0)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            altra.execute("INSERT INTO accessori (apparecchio_id, descrizione) VALUES (?, 'x')",
+                          (amb['esistente'],))
+    finally:
+        altra.close()
+    conn.rollback()
+
+
+def test_rifiuto_non_lascia_transazioni_aperte(conn, amb):
+    conn.execute("UPDATE import_history SET conferma_automatica = 0 WHERE id = ?", (amb['inv'],))
+    conn.commit()
+    with pytest.raises(AnnullamentoRifiutato):
+        annulla(conn, amb['inv'], amb['adesso'])
+    assert not conn.in_transaction
+
+
+def test_allegato_su_altra_unita_non_da_errore(app):
+    from import_bp import _rimuovi_allegati_annullati
+    with app.test_request_context():
+        _rimuovi_allegati_annullati(['Z:\\fuori\\file.pdf', '../../fuori.pdf'])
