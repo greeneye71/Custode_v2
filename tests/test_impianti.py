@@ -133,8 +133,9 @@ def test_migrate_conosce_le_tabelle_impianti(tmp_path):
     migrate._apply_v2_7(conn, {})
     assert migrate._applied_v2_7(conn)
     versione, _, pendenti = migrate.analyze(conn)
-    # schema.sql porta anche la parte IA della 2.9.1: e' quella l'ultima.
-    assert versione == 'v2.9.1 (ultima)'
+    # schema.sql porta anche la parte IA e le colonne 3.0.0: e' quella l'ultima.
+    assert versione == 'v3.0.0 (ultima)'
+    assert pendenti == []
     assert pendenti == []
     conn.close()
 
@@ -1182,9 +1183,9 @@ def test_colonne_file_import_include_gli_impianti():
 def test_versione_allineata():
     import json
     with open('config.example.json', encoding='utf-8') as f:
-        assert json.load(f)['version'] == '2.9.3'
+        assert json.load(f)['version'] == '3.0.0'
     import app as modulo_app
-    assert modulo_app.APP_VERSION == '2.9.3'
+    assert modulo_app.APP_VERSION == '3.0.0'
 
 
 def test_la_2_9_0_non_alza_la_versione_dello_schema():

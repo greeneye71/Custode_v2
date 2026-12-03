@@ -193,7 +193,7 @@ Avvia l'applicazione in background con icona nella tray di Windows. Richiede `py
 | File | Responsabilità |
 |---|---|
 | `ai_service.py` | Astrazione multi-provider AI: estrazione testo, parsing strutturato JSON |
-| `email_monitor.py` | Polling IMAP, estrazione PDF allegati, parsing manutenzioni via AI |
+| `email_monitor.py` | Polling IMAP (anche con più strutture), import automatico degli allegati dei mittenti ammessi, parsing manutenzioni via AI |
 | `scheduler.py` | Daemon in background: controllo email, pulizia sessioni, backup automatici |
 | `backup_service.py` | Ciclo di vita backup/restore SQLite |
 | `export_service.py` | Logica generazione report (openpyxl, fpdf2) |

@@ -60,10 +60,12 @@ def test_esegui_non_esplode_con_qualsiasi_versione(user_version):
     assert all(e.gravita in ('errore', 'avviso') for e in esiti)
 
 
-def test_versione_2_9_3():
+def test_versione_3_0_0():
     import json
     with open('config.example.json', encoding='utf-8') as f:
-        assert json.load(f)['version'] == '2.9.3'
+        assert json.load(f)['version'] == '3.0.0'
+    import app
+    assert app.APP_VERSION == '3.0.0'
 
 
 def test_3_0_0_alza_lo_schema_a_300():

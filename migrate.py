@@ -1280,8 +1280,11 @@ def describe_version(conn):
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
 
     if 'strutture' in tables and uv >= 200:
+        if (_applied_v2_3(conn) and _applied_v2_7(conn) and _applied_v2_9_1(conn)
+                and _applied_v3_0_0(conn)):
+            return 'v3.0.0 (ultima)', uv
         if _applied_v2_3(conn) and _applied_v2_7(conn) and _applied_v2_9_1(conn):
-            return 'v2.9.1 (ultima)', uv
+            return 'v2.9.1', uv
         if _applied_v2_3(conn) and _applied_v2_7(conn):
             return 'v2.7', uv
         if _applied_v2_3(conn):

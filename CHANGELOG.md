@@ -6,6 +6,54 @@ Versioning basato su [Semantic Versioning](https://semver.org/lang/it/).
 
 ---
 
+## [3.0.0] - 2026-12-03
+
+Import automatico dei documenti ricevuti per email. Schema 300: nessuna tabella
+nuova, solo colonne (`import_id` su apparecchi, verifiche e manutenzioni; hash,
+conferma automatica, riconoscimento, attesa e annullamento su `import_history`).
+
+### Aggiunto
+
+- Import automatico via email: inventari, verbali e verifiche elettriche
+  inviati da tecnici, admin e superadmin vengono importati senza passare
+  dall'anteprima. Il mittente deve essere un utente attivo; il perimetro
+  (strutture e divisioni) dipende dal suo ruolo.
+- Riconoscimento con IA della struttura e della divisione dal contenuto del
+  documento. Se la struttura non e' certa, l'import non viene analizzato e
+  resta al superadmin.
+- Conferma automatica quando struttura e divisione sono riconosciute con
+  sicurezza alta e non ci sono anomalie; le anomalie che la bloccano sono
+  elencate nell'anteprima e nel riepilogo.
+- Verifiche in attesa dell'inventario: se le matricole non sono ancora
+  presenti, la verifica attende fino a 24 ore l'arrivo dell'inventario.
+- Riepilogo per messaggio ai superadmin, con destinatari aggiuntivi in
+  `email_import_notifiche` (solo configurazione di sistema), e breve conferma
+  al mittente.
+- Annullamento di un import automatico entro 7 giorni, con pagina di conferma;
+  bloccato, con i motivi, se le righe sono state modificate o collegate ad
+  altri dati.
+- Struttura da assegnare o da creare: dalla proposta dell'IA il superadmin
+  assegna l'import a una struttura esistente o apre il modulo di nuova
+  struttura gia' compilato.
+
+### Cambiato
+
+- La posta non e' piu' sospesa quando ci sono piu' strutture.
+- In struttura singola, i mittenti non registrati continuano a usare il flusso
+  di prima (solo PDF).
+- L'esecuzione dell'import e' in `import_esecuzione.py`, condivisa tra
+  anteprima manuale e posta.
+- Le righe inserite da un import portano `import_id`.
+- `migrate.py` riconosce la 3.0.0 come ultima versione.
+
+### Non incluso
+
+- Codice segreto nell'oggetto del messaggio.
+- Notifiche Telegram.
+- `importa_installazione.py` non copia le colonne nuove.
+
+---
+
 ## [2.9.3] - 2026-12-02
 
 Integrita' degli allegati e stato del sistema. Nessuna modifica allo schema

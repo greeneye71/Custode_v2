@@ -31,7 +31,8 @@ from schema_impianti import SCHEMA_VERSION_IMPIANTI
 from schema_import_email import SCHEMA_VERSION_IMPORT_EMAIL
 
 # Versione schema (PRAGMA user_version) introdotta dalla parte IA.
-# Convenzione: major*100 + minor*10 + patch  (v2.9.1 -> 291)
+# Convenzione: major*100 + minor*10 + patch  (v2.9.1 -> 291). Non e' la
+# versione corrente: quella e' SCHEMA_VERSION_CORRENTE, qui sotto.
 SCHEMA_VERSION_IA = 291
 
 # La versione piu' alta che questo codice sa gestire: e' il tetto oltre il

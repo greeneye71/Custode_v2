@@ -739,6 +739,24 @@ Per i verbali in coda:
 3. Se l'apparecchio non è stato riconosciuto, selezionarlo manualmente dall'elenco
 4. **Conferma e Importa** oppure **Scarta**
 
+### Import automatico via email
+
+Dalla versione 3.0.0 la posta funziona anche con più strutture: chi è autorizzato può mandare per email inventari, verbali di manutenzione e verifiche elettriche, e MedInventory li importa da solo.
+
+**Chi può mandare.** Solo gli utenti attivi con ruolo tecnico, admin o superadmin, scrivendo dall'indirizzo con cui sono registrati. Un tecnico può inviare per le strutture che gli sono assegnate, un admin per la propria, un superadmin per tutte; contano solo strutture e divisioni attive. Con più strutture, un mittente sconosciuto o con ruolo utente viene ignorato senza risposta: il messaggio è segnato come letto, l'evento finisce nel registro attività e i superadmin lo trovano nel riepilogo. In struttura singola, un mittente non registrato continua a essere trattato come prima (solo PDF di verbali e verifiche).
+
+**Cosa succede a ogni file.** Sono accettati xlsx, xls, pdf e csv, fino a 10 file per messaggio e 32 MB ciascuno; gli altri sono ignorati e citati nel riepilogo, i loghi delle firme sono ignorati in silenzio. Un file già ricevuto (stesso contenuto) viene saltato. Per ogni file l'intelligenza artificiale riconosce la struttura, la divisione e il tipo di documento, indicando quanto è sicura (alta, media o bassa). Nello stesso messaggio gli inventari vengono analizzati prima, le verifiche per ultime.
+
+**Quando conferma da solo.** Solo se struttura e divisione sono riconosciute con sicurezza alta e non c'è nessuna anomalia: righe non valide, pagine non analizzate, PDF scansionato con modello non verificato, apparecchi abbinati con dubbio o appartenenti a un'altra divisione, matricole non abbinate. Se c'è anche una sola anomalia l'import resta in anteprima, con l'elenco dei motivi, in attesa di revisione.
+
+**Verifiche in attesa dell'inventario.** Se una verifica ha come unica anomalia le matricole non ancora presenti, resta in attesa fino a 24 ore: se nel frattempo arriva l'inventario della stessa struttura e divisione, viene ripresa e confermata; scaduto il tempo resta in anteprima.
+
+**Riepilogo e conferme.** I superadmin (e gli indirizzi in `email_import_notifiche` della configurazione di sistema) ricevono un riepilogo per ogni messaggio ricevuto e uno per ogni attesa risolta. Il mittente riceve una breve conferma con nome file ed esito, senza motivi, anomalie o dati di altre strutture.
+
+**Annullamento.** Un import confermato in automatico può essere annullato entro 7 giorni dalla pagina dell'import, da un superadmin o dall'admin di quella struttura, dopo una pagina di conferma. Vengono rimosse solo le righe inserite da quell'import. L'annullamento è bloccato, con l'elenco dei motivi, se quelle righe sono state modificate o hanno manutenzioni, documenti, accessori o verifiche collegate da altri import. Gli aggiornamenti ad apparecchi già esistenti non si annullano.
+
+**Struttura da assegnare o da creare.** Se la struttura non è riconosciuta con sicurezza alta, l'import non viene analizzato e resta visibile solo al superadmin, con la proposta dell'IA: può assegnarlo a una struttura esistente oppure aprire il modulo di nuova struttura già compilato con i dati letti nel documento. Nessuna struttura viene mai creata in automatico.
+
 ### Configurazione IMAP
 
 Da *Amministrazione > Config Email*:
@@ -1565,5 +1583,5 @@ venv\Scripts\python seed.py
 
 ---
 
-*Documentazione MedInventory v2.9.3*
+*Documentazione MedInventory v3.0.0*
 *Studio Bergamaschi*

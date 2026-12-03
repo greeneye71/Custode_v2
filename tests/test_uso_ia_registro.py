@@ -213,11 +213,11 @@ def test_migrate_porta_a_291(tmp_path):
     assert conn.execute('PRAGMA user_version').fetchone()[0] == 291
     assert schema_ia.tabelle_ia_presenti(conn)
     versione, _, pendenti = migrate.analyze(conn)
-    assert versione == 'v2.9.1 (ultima)' and pendenti == []
+    assert versione == 'v3.0.0 (ultima)' and pendenti == []
     conn.close()
 
 
-def test_backup_291_accettato(app, tmp_path):
+def test_backup_alla_versione_corrente_accettato(app, tmp_path):
     import backup_service
     for versione, accettato in ((SCHEMA_VERSION_CORRENTE, True),
                                  (SCHEMA_VERSION_CORRENTE + 1, False)):
