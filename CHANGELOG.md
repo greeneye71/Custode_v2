@@ -6,6 +6,17 @@ Versioning basato su [Semantic Versioning](https://semver.org/lang/it/).
 
 ---
 
+## [3.0.2] - 2026-12-03
+
+### Modificato
+- I tecnici sono abilitati di default sulle strutture nuove. Alla creazione di
+  una struttura (dall'interfaccia o con `importa_installazione.py`) tutti i
+  tecnici attivi la ricevono; il superadmin toglie l'abilitazione da Tecnici →
+  Modifica. Le strutture gia' esistenti non cambiano. Il modulo di un tecnico
+  nuovo propone tutte le strutture attive gia' spuntate.
+
+---
+
 ## [3.0.1] - 2026-12-03
 
 Correzioni emerse dall'analisi del codice dopo la 3.0.0. Nessuna modifica allo
