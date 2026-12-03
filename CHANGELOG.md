@@ -41,6 +41,14 @@ Versioning basato su [Semantic Versioning](https://semver.org/lang/it/).
   email" secondo il canale.
 - Le colonne Telegram non sono copiate da `importa_installazione.py`.
 
+### Limiti noti
+- Un riavvio mentre un invio Telegram aspetta uno slot di analisi libero:
+  i file importati al primo giro compaiono come "già ricevuto" nell'esito e
+  nel riepilogo finale.
+- I bottoni di scelta in sospeso non vengono riproposti dopo un riavvio (e
+  quelli gia' in chat non valgono piu'): l'import resta al superadmin. I
+  comandi scritti mentre il bot era fermo vengono ignorati.
+
 ---
 
 ## [3.0.3] - 2026-12-03

@@ -205,6 +205,13 @@ def test_tastiera_senza_altro_e_testo_tagliato():
     assert len(righe) == 1 and len(righe[0][0]['text']) == 60
 
 
+def test_tastiera_nome_vuoto_ha_un_testo():
+    # Telegram rifiuta un bottone con il testo vuoto.
+    righe = tastiera([('', 's:1:2'), ('  \n ', 's:1:3'), (None, 's:1:4')], None)
+    assert [r[0]['text'] for r in righe] == ['(senza nome)'] * 3
+    assert [r[0]['callback_data'] for r in righe] == ['s:1:2', 's:1:3', 's:1:4']
+
+
 # ---------------------------------------------------------------------------
 # Testi
 # ---------------------------------------------------------------------------

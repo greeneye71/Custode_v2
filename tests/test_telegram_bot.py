@@ -350,6 +350,39 @@ def test_scollega(bot, api, app, collegato):
     assert len(_log(app, 'telegram_scollegato')) == 1
 
 
+# --- aggiornamenti riconsegnati dopo un riavvio ---------------------------
+
+def test_comandi_anteriori_all_avvio_conclusi_senza_azione(bot, api, app, collegato):
+    vecchia = int(bot.avviato_il) - 3600
+    bot.gestisci_update(update_testo(1, TEC_TG, '/scollega', date=vecchia))
+    bot.gestisci_update(update_testo(2, TEC_TG, '/collega 00000000', date=vecchia))
+    bot.gestisci_update(update_testo(3, TEC_TG, '/aiuto', date=vecchia))
+    assert api.inviati == []
+    assert bot.registro.offset() == 4
+    riga = _sql(app, "SELECT telegram_id FROM utenti WHERE id = ?", (collegato,))[0]
+    assert riga['telegram_id'] == TEC_TG
+    assert _log(app, 'telegram_scollegato') == []
+    # Il /collega vecchio non e' un tentativo: altri cinque codici errati
+    # ricevono ancora "codice non valido", non "troppi tentativi".
+    for n in range(4, 9):
+        bot.gestisci_update(update_testo(n, TEC_TG, '/collega 00000000'))
+        assert api.inviati[-1][1] == TESTO_CODICE_ERRATO
+
+
+def test_comando_appena_prima_dell_avvio_nella_tolleranza(bot, api):
+    # Pochi secondi di differenza fra l'orologio locale e quello di Telegram.
+    data = int(bot.avviato_il) - telegram_bot.TOLLERANZA_OROLOGIO + 1
+    bot.gestisci_update(update_testo(1, SCONOSCIUTO_TG, '/aiuto', date=data))
+    assert api.inviati[-1][1] == TESTO_AIUTO
+
+
+def test_documento_anteriore_all_avvio_non_scartato(bot, api, collegato):
+    vecchia = int(bot.avviato_il) - 3600
+    bot.gestisci_update(update_documento(10, TEC_TG, 'a.csv', date=vecchia))
+    # Raccolto nell'invio (resta aperto): ci pensa il doppione SHA-256.
+    assert bot.registro.offset() == 10 and bot.registro.ha_aperti()
+
+
 def test_file_da_sconosciuto_non_scaricato(bot, api, app, orologio):
     bot.gestisci_update(update_documento(1, SCONOSCIUTO_TG, 'a.pdf'))
     orologio.t += 1

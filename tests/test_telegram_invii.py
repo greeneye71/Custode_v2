@@ -17,7 +17,8 @@ import telegram_bot
 from telegram_api import MAX_BYTE_FILE
 from telegram_finta import FintaAPI, update_callback, update_documento
 from telegram_logica import (TESTO_ALTRO, TESTO_CODA_PIENA, TESTO_NON_COLLEGATO,
-                             TESTO_SCELTA_NON_VALIDA, codifica_altro,
+                             TESTO_SCELTA_IN_CORSO, TESTO_SCELTA_NON_VALIDA,
+                             codifica_altro,
                              codifica_divisione, codifica_struttura)
 from test_import_email_messaggio import IAFinta, invii  # noqa: F401 - fixture
 
@@ -712,3 +713,136 @@ def test_messaggi_entro_4096_caratteri(bot, api, app, amb, ia, invii, orologio):
     assert "non presenti nell'inventario" in ''.join(_testi(api))
     assert all(len(t) <= 4096 for _, t, _ in api.inviati)
     assert len(api.inviati) > 2                         # esito spezzato
+
+
+# --- inventario spezzato in due file, uno in attesa della scelta (3.0.3) ------
+
+PRIMA_META = [{'marca': 'ACME', 'modello': 'Z9', 'matricola': 'META-1111'}]
+SECONDA_META = [{'marca': 'ACME', 'modello': 'Z9', 'matricola': 'META-2222'}]
+ASSENTI = "non presenti nell'inventario"
+
+
+def _divisione_spezzata(app, amb):
+    """A1: due apparecchi, uno per file, e uno davvero assente."""
+    for matricola in ('META-1111', 'META-2222', 'VECCHIO-777'):
+        _sql(app, "INSERT INTO apparecchi (divisione_id,struttura_id,matricola,marca,"
+                  "modello,stato) VALUES (?,?,?,'ACME','Z9','funzionante')",
+             (amb['a1'], amb['alfa'], matricola))
+
+
+@pytest.mark.parametrize('incerta', ['divisione', 'struttura'])
+def test_inventario_spezzato_con_scelta_segnala_solo_i_veri_assenti(
+        bot, api, app, amb, ia, invii, orologio, incerta):
+    _divisione_spezzata(app, amb)
+    ia.per_file = {'inv1.csv': _ric(amb),
+                   'inv2.csv': (_ric(amb, divisione=None) if incerta == 'divisione'
+                                else _ric(amb, sicurezza='media'))}
+    ia.inventari = [PRIMA_META, SECONDA_META]
+    _manda(bot, api, orologio, [('inv1.csv', CSV), ('inv2.csv', CSV2)])
+    assert bot.lavora_una_volta()
+    assert ia.analisi == ['inventario']
+    # inv2 aspetta la scelta: l'unione di A1 e' incompleta, nessuna segnalazione.
+    primo = '\n'.join(_testi(api))
+    assert 'inv1.csv: importato' in primo and ASSENTI not in primo
+    assert ASSENTI not in _riepilogo(invii)
+    iid = _sql(app, "SELECT id FROM import_history WHERE filename = 'inv2.csv'")[0]['id']
+
+    gia_mandati = len(api.inviati)
+    message_id, _, _ = _tastiera(api)
+    if incerta == 'struttura':
+        _premi(bot, 50, codifica_struttura(iid, amb['alfa']), message_id)
+        message_id, _, _ = _tastiera(api)
+    _premi(bot, 51, codifica_divisione(iid, amb['alfa'], amb['a1']), message_id)
+    assert bot.lavora_una_volta()
+    assert ia.analisi == ['inventario', 'inventario']
+
+    # Dopo la scelta: unione dei due file, solo il vero assente.
+    dopo = '\n'.join(t for _, t, _ in api.inviati[gia_mandati:])
+    assert 'inv2.csv: importato in Ospedale Alfa / A1' in dopo
+    assert ASSENTI in dopo and 'VECCHIO-777' in dopo
+    assert 'META-1111' not in dopo and 'META-2222' not in dopo
+    riepilogo = _riepilogo(invii)
+    assert riepilogo.count('VECCHIO-777') == 1
+    assert 'META-1111' not in riepilogo and 'META-2222' not in riepilogo
+
+
+def test_scelta_con_un_altro_inventario_ancora_in_attesa_niente_segnalazione(
+        bot, api, app, amb, ia, invii, orologio):
+    _divisione_spezzata(app, amb)
+    ia.predefinito = _ric(amb, divisione=None)
+    ia.inventari = [PRIMA_META, SECONDA_META]
+    _manda(bot, api, orologio, [('inv1.csv', CSV), ('inv2.csv', CSV2)])
+    assert bot.lavora_una_volta()
+    iid1, iid2 = [r['id'] for r in _sql(
+        app, "SELECT id FROM import_history ORDER BY id")]
+    primo_msg, _, _ = _tastiera(api, 0)
+    secondo_msg, _, _ = _tastiera(api, 1)
+
+    # Scelto inv1, inv2 aspetta ancora: niente segnalazione (inv2 mancherebbe).
+    _premi(bot, 50, codifica_divisione(iid1, amb['alfa'], amb['a1']), primo_msg)
+    assert bot.lavora_una_volta()
+    assert ASSENTI not in api.inviati[-1][1]
+    # Scelto anche inv2: unione completa, solo il vero assente.
+    _premi(bot, 51, codifica_divisione(iid2, amb['alfa'], amb['a1']), secondo_msg)
+    assert bot.lavora_una_volta()
+    ultimo = api.inviati[-1][1]
+    assert ASSENTI in ultimo and 'VECCHIO-777' in ultimo
+    assert 'META-1111' not in ultimo and 'META-2222' not in ultimo
+
+
+# --- doppio tocco, bottoni anteriori all'avvio ------------------------------
+
+def test_doppio_tocco_sulla_divisione_una_sola_scelta(bot, api, app, amb, ia, invii,
+                                                     orologio):
+    ia.predefinito = _ric(amb, divisione=None)
+    _manda(bot, api, orologio, [('inv.csv', CSV)])
+    assert bot.lavora_una_volta()
+    iid = _ultimo_import(app)['id']
+    message_id, _, _ = _tastiera(api)
+    _premi(bot, 50, codifica_divisione(iid, amb['alfa'], amb['a1']), message_id)
+    # La tastiera sparisce appena la scelta e' in coda.
+    assert (TEC_TG, message_id) in api.tastiere_rimosse
+    mandati = len(api.inviati)
+    _premi(bot, 51, codifica_divisione(iid, amb['alfa'], amb['a2']), message_id)
+    assert ('cb-51', TESTO_SCELTA_IN_CORSO) in api.risposte_callback
+    assert len(api.inviati) == mandati                 # nessun messaggio in chat
+    assert bot.registro.offset() == 50                 # 51 concluso, 50 ancora aperto
+    assert bot.lavora_una_volta()
+    assert not bot.lavora_una_volta()                  # nessuna seconda scelta
+    assert ia.analisi == ['inventario']
+    assert 'inv.csv: importato in Ospedale Alfa / A1' in api.inviati[-1][1]
+    assert bot.registro.offset() == 52
+
+
+def test_doppio_tocco_durante_l_elaborazione(bot, api, app, amb, ia, invii, orologio,
+                                            monkeypatch):
+    iid = _da_assegnare(bot, api, amb, ia, orologio)
+    message_id, _, _ = _tastiera(api)
+    originale = import_email.rianalizza
+
+    def _e_ripremi(*a, **k):
+        # Il secondo tocco arriva mentre il lavoro e' fuori dalla coda.
+        _premi(bot, 51, codifica_struttura(iid, amb['beta']), message_id)
+        return originale(*a, **k)
+    monkeypatch.setattr(import_email, 'rianalizza', _e_ripremi)
+    _premi(bot, 50, codifica_struttura(iid, amb['beta']), message_id)
+    assert bot.lavora_una_volta()
+    assert ('cb-51', TESTO_SCELTA_IN_CORSO) in api.risposte_callback
+    assert not bot.lavora_una_volta()
+    assert ia.analisi == ['inventario']
+    assert 'inv.csv: importato in Clinica Beta / B1' in api.inviati[-1][1]
+
+
+def test_bottone_di_una_tastiera_anteriore_all_avvio_ignorato(bot, api, app, amb, ia,
+                                                             invii, orologio):
+    iid = _da_assegnare(bot, api, amb, ia, orologio)
+    prima = _rec(app, iid)
+    mandati = len(api.inviati)
+    vecchia = int(bot.avviato_il) - 3600
+    bot.gestisci_update(update_callback(50, TEC_TG, codifica_struttura(iid, amb['beta']),
+                                        date=vecchia))
+    assert api.risposte_callback[-1] == ('cb-50', TESTO_SCELTA_NON_VALIDA)
+    assert len(api.inviati) == mandati
+    assert not bot.lavora_una_volta()
+    assert _rec(app, iid) == prima
+    assert bot.registro.offset() == 51

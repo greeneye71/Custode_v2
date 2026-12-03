@@ -86,33 +86,43 @@ def _chat(telegram_id, chat):
     return {'id': telegram_id if chat == 'private' else -telegram_id, 'type': chat}
 
 
-def update_messaggio(update_id, telegram_id, campi, *, chat='private') -> dict:
-    """Un update `message` con i campi dati (testo, documento, foto...)."""
-    messaggio = {'message_id': update_id, 'date': 0,
+def update_messaggio(update_id, telegram_id, campi, *, chat='private', date=None) -> dict:
+    """Un update `message` con i campi dati (testo, documento, foto...).
+
+    `date` (secondi unix, come Telegram): adesso, se non indicata.
+    """
+    messaggio = {'message_id': update_id, 'date': _data(date),
                  'from': {'id': telegram_id, 'is_bot': False, 'first_name': 'T'},
                  'chat': _chat(telegram_id, chat)}
     messaggio.update(campi)
     return {'update_id': update_id, 'message': messaggio}
 
 
+def _data(date):
+    return int(time.time()) if date is None else date
+
+
 def update_documento(update_id, telegram_id, nome, *, file_id=None, dimensione=None,
-                     chat='private') -> dict:
+                     chat='private', date=None) -> dict:
     documento = {'file_id': file_id or f'file-{update_id}', 'file_name': nome}
     if dimensione is not None:
         documento['file_size'] = dimensione
-    return update_messaggio(update_id, telegram_id, {'document': documento}, chat=chat)
+    return update_messaggio(update_id, telegram_id, {'document': documento}, chat=chat,
+                            date=date)
 
 
-def update_testo(update_id, telegram_id, testo, *, chat='private') -> dict:
-    return update_messaggio(update_id, telegram_id, {'text': testo}, chat=chat)
+def update_testo(update_id, telegram_id, testo, *, chat='private', date=None) -> dict:
+    return update_messaggio(update_id, telegram_id, {'text': testo}, chat=chat, date=date)
 
 
 def update_callback(update_id, telegram_id, data, *, message_id=1000,
-                    chat='private', callback_id=None) -> dict:
+                    chat='private', callback_id=None, date=None) -> dict:
+    """Un bottone premuto; `date` e' quella del messaggio con la tastiera."""
     return {'update_id': update_id, 'callback_query': {
         'id': callback_id or f'cb-{update_id}',
         'from': {'id': telegram_id, 'is_bot': False, 'first_name': 'T'},
-        'message': {'message_id': message_id, 'chat': _chat(telegram_id, chat)},
+        'message': {'message_id': message_id, 'date': _data(date),
+                    'chat': _chat(telegram_id, chat)},
         'data': data}}
 
 

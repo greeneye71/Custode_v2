@@ -41,8 +41,9 @@ from riepilogo_import_email import RiepilogoMessaggio, VoceFile
 from telegram_api import MAX_BYTE_FILE, ErroreTelegram, TelegramAPI, token_da_ambiente
 from telegram_logica import (TESTO_AIUTO, TESTO_ALTRO, TESTO_CODA_PIENA,
                              TESTO_CODICE_ERRATO, TESTO_NON_COLLEGATO,
-                             TESTO_NON_DISPONIBILE, TESTO_SCELTA_NON_VALIDA,
-                             TESTO_SOLO_FILE, TESTO_TROPPI_TENTATIVI, Callback,
+                             TESTO_NON_DISPONIBILE, TESTO_SCELTA_IN_CORSO,
+                             TESTO_SCELTA_NON_VALIDA, TESTO_SOLO_FILE,
+                             TESTO_TROPPI_TENTATIVI, Callback,
                              Documento, InvioRaccolto, LimiteFrequenza, Raccoglitore,
                              RegistroOffset, codifica_altro, codifica_divisione,
                              codifica_struttura, decodifica, dividi, tastiera,
@@ -62,6 +63,13 @@ CODICI_ERRATI_MASSIMI = 5
 FINESTRA_CODICI = 3600
 INTERVALLO_RISPOSTA_NON_COLLEGATO = 60
 INTERVALLO_LOG_NON_COLLEGATO = 3600
+
+# Comandi e bottoni piu' vecchi dell'avvio del bot non si eseguono: l'offset
+# si conferma solo fino all'aggiornamento aperto piu' vecchio, quindi dopo un
+# riavvio Telegram riconsegna anche aggiornamenti gia' conclusi (un /scollega,
+# un /collega, un bottone). La `date` di Telegram e' in secondi unix, l'ora
+# del server Telegram: qualche secondo di tolleranza per l'orologio locale.
+TOLLERANZA_OROLOGIO = 5
 
 # Foto e altri media: si chiede di mandare il documento come file. Vengono
 # controllati prima di `document` perché un'animazione porta anche quel campo.
@@ -114,6 +122,11 @@ class _LavoroInvio(Lavoro):
     `allegati` resta None fino al primo giro (download e controlli si fanno
     una volta sola); dopo una coda piena il lavoro si riprende con gli stessi
     allegati, e `concluse` tiene le voci gia' definitive dei giri precedenti.
+
+    Memoria: un invio che aspetta uno slot di analisi tiene in memoria i suoi
+    allegati, fino a 10 file da 20 MB (200 MB) per ogni mittente in attesa.
+    Accettabile per pochi tecnici; con molti mittenti in coda andrebbero
+    parcheggiati su disco.
     """
     invio: InvioRaccolto
     allegati: list | None = None
@@ -142,14 +155,13 @@ class _LavoroInvio(Lavoro):
 class _LavoroScelta(Lavoro):
     """Una scelta dai bottoni: `applica_scelta` una volta, poi `rianalizza`.
 
-    `message_id` e' il messaggio con la tastiera da togliere a scelta fatta
-    (None per una scelta automatica); `update_id` la callback che resta aperta
-    finche' la scelta non e' conclusa (None se non c'e').
+    `update_id` e' la callback che resta aperta finche' la scelta non e'
+    conclusa (None per una scelta automatica). La tastiera si toglie quando il
+    lavoro entra in coda, non qui.
     """
     callback: Callback
     telegram_id: int
     chat_id: int
-    message_id: int | None
     update_id: int | None
     applicata: bool = False
     avvisato_coda: bool = False
@@ -221,10 +233,13 @@ def _unisci(concluse, voci) -> list:
 
 
 class Bot:
-    def __init__(self, app, api, *, orologio: Callable[[], float] = time.monotonic):
+    def __init__(self, app, api, *, orologio: Callable[[], float] = time.monotonic,
+                 avviato_il: float | None = None):
         self.app = app
         self.api = api
         self.orologio = orologio
+        # Secondi unix (come la `date` di Telegram), non `orologio`.
+        self.avviato_il = time.time() if avviato_il is None else avviato_il
         self.registro = RegistroOffset()
         self.raccoglitore = Raccoglitore()
         self.username: str | None = None
@@ -234,6 +249,8 @@ class Bot:
         self._errori_consecutivi = 0
         self._ferma = threading.Event()
         self._coda: deque = deque()
+        # Il lavoro che il thread di lavoro sta eseguendo (fuori dalla coda).
+        self._in_esecuzione: Lavoro | None = None
         self._condizione = threading.Condition()
         self._thread_polling: threading.Thread | None = None
         self._thread_lavoro: threading.Thread | None = None
@@ -363,6 +380,10 @@ class Bot:
         if not isinstance(telegram_id, int) or not isinstance(chat_id, int):
             return True
 
+        if 'document' not in messaggio and self._precedente_all_avvio(messaggio.get('date')):
+            # Riconsegnato dopo un riavvio: forse gia' eseguito, si chiude
+            # senza fare nulla. I documenti no: li copre il doppione SHA-256.
+            return True
         if any(tipo in messaggio for tipo in TIPI_MEDIA):
             collegato = self._collegato(telegram_id) is not None
             self._invia(chat_id, TESTO_SOLO_FILE if collegato else TESTO_AIUTO)
@@ -375,6 +396,12 @@ class Bot:
             return True
         self._invia(chat_id, TESTO_AIUTO)
         return True
+
+    def _precedente_all_avvio(self, data) -> bool:
+        """Vero per una `date` di Telegram anteriore all'avvio di questo bot."""
+        if not isinstance(data, int) or isinstance(data, bool):
+            return False
+        return data < self.avviato_il - TOLLERANZA_OROLOGIO
 
     def _gestisci_callback(self, update_id: int, callback: dict) -> bool:
         """Un bottone premuto; True se concluso, False se la scelta e' in coda.
@@ -400,11 +427,23 @@ class Bot:
         if not isinstance(message_id, int):
             message_id = None
 
+        if self._precedente_all_avvio(messaggio.get('date')):
+            # Tastiera mandata prima dell'avvio: la callback puo' essere una
+            # riconsegna di una gia' conclusa, e la data della pressione non
+            # c'e'. Nessuna azione; solo la risposta, che ferma l'attesa.
+            self._rispondi(callback_id, TESTO_SCELTA_NON_VALIDA)
+            return True
+
         scelta = decodifica(callback.get('data'))
         mittente = self._collegato(telegram_id) if scelta is not None else None
         rec = self._import_del_mittente(scelta.import_id, mittente.id) if mittente else None
         if rec is None:
             return self._scelta_non_valida(callback_id, chat_id)
+
+        if scelta.tipo in ('s', 'd') and self._scelta_in_coda(scelta.import_id):
+            # Doppio tocco: la prima scelta e' gia' in coda o in elaborazione.
+            self._rispondi(callback_id, TESTO_SCELTA_IN_CORSO)
+            return True
 
         if scelta.tipo == 'x':
             # "Altro" vale solo per un import che aspetta ancora la scelta e
@@ -444,7 +483,9 @@ class Bot:
             scelta = Callback('s', scelta.import_id, scelta.struttura_id, None)
 
         self._rispondi(callback_id)
-        self.accoda(_LavoroScelta(scelta, telegram_id, chat_id, message_id, update_id))
+        # La tastiera sparisce subito: un secondo tocco non accoda di nuovo.
+        self._togli_tastiera(chat_id, message_id)
+        self.accoda(_LavoroScelta(scelta, telegram_id, chat_id, update_id))
         return False
 
     def _import_del_mittente(self, import_id: int, utente_id: int):
@@ -470,9 +511,13 @@ class Bot:
             return _in_attesa_divisione(rec)
 
     def _scelta_in_coda(self, import_id: int) -> bool:
+        """Una scelta per l'import e' in coda o la sta eseguendo il thread di lavoro."""
         with self._condizione:
+            lavori = list(self._coda)
+            if self._in_esecuzione is not None:
+                lavori.append(self._in_esecuzione)
             return any(isinstance(l, _LavoroScelta) and l.callback.import_id == import_id
-                       for l in self._coda)
+                       for l in lavori)
 
     def _passo(self, nome: str, funzione, *args) -> None:
         """Un passo finale indipendente dagli altri: un errore si registra
@@ -780,7 +825,7 @@ class Bot:
                 "ORDER BY id", (sid,)).fetchall()]
             if len(attive) == 1:
                 self.accoda(_LavoroScelta(Callback('d', v.import_id, sid, attive[0]),
-                                          invio.telegram_id, invio.chat_id, None, None))
+                                          invio.telegram_id, invio.chat_id, None))
             else:
                 self._invia(invio.chat_id, f"{nome}: {TESTO_ALTRO}")
 
@@ -829,7 +874,6 @@ class Bot:
 
                 self._passo('riepilogo', self._riepilogo, conn, mittente,
                             lavoro.ricevuto_il, [voce])
-                self._togli_tastiera(lavoro.chat_id, lavoro.message_id)
                 self._passo('esito in chat', self._esito_in_chat, conn, lavoro.chat_id, [voce])
                 self.registro.concludi(lavoro.update_ids())
             finally:
@@ -879,6 +923,8 @@ class Bot:
             for i, lavoro in enumerate(self._coda):
                 if getattr(lavoro, 'non_prima_di', 0.0) <= adesso:
                     del self._coda[i]
+                    # Nello stesso lock: `_scelta_in_coda` non lo perde di vista.
+                    self._in_esecuzione = lavoro
                     return lavoro
         return None
 
@@ -896,6 +942,9 @@ class Bot:
             except Exception as e2:  # noqa: BLE001
                 logger.error("Bot Telegram: aggiornamenti non conclusi (%s)",
                              type(e2).__name__)
+        finally:
+            with self._condizione:
+                self._in_esecuzione = None
         return True
 
 

@@ -8,7 +8,9 @@ Qui vivono le parti del bot che non toccano né la rete né il database:
 - `RegistroOffset`: l'offset di `getUpdates` si conferma solo fino
   all'aggiornamento aperto più vecchio, così un riavvio fa riconsegnare da
   Telegram tutto quello che non è concluso; gli `update_id` già presi in carico
-  restano in memoria per non accodarli due volte.
+  restano in memoria per non accodarli due volte. Dopo un riavvio tornano anche
+  gli aggiornamenti conclusi dopo il più vecchio aperto: il bot scarta i comandi
+  e i bottoni anteriori al proprio avvio (`telegram_bot.TOLLERANZA_OROLOGIO`).
 - `LimiteFrequenza`: finestra scorrevole in memoria (codici errati, righe di
   log per gli utenti non collegati).
 - Codifica delle `callback_data` (al massimo 64 byte, solo id) e tastiere.
@@ -222,11 +224,14 @@ def decodifica(data) -> Callback | None:
 
 
 TESTO_BOTTONE_ALTRO = "Altro: lo assegnerà l'amministratore"
+# Telegram rifiuta un bottone senza testo (nome vuoto o di soli spazi).
+TESTO_BOTTONE_SENZA_NOME = "(senza nome)"
 
 
 def tastiera(scelte: list[tuple[str, str]], altro: str | None) -> list[list[dict]]:
     """`inline_keyboard`: un bottone per riga, al massimo `MAX_BOTTONI` scelte."""
-    righe = [[{'text': _una_riga(testo)[:LUNGHEZZA_BOTTONE], 'callback_data': dati}]
+    righe = [[{'text': _una_riga(testo)[:LUNGHEZZA_BOTTONE] or TESTO_BOTTONE_SENZA_NOME,
+               'callback_data': dati}]
              for testo, dati in scelte[:MAX_BOTTONI]]
     if altro is not None:
         righe.append([{'text': TESTO_BOTTONE_ALTRO, 'callback_data': altro}])
@@ -257,6 +262,7 @@ TESTO_TROPPI_TENTATIVI = "Troppi tentativi, riprova più tardi."
 TESTO_CODA_PIENA = "Molte analisi in corso: i file verranno elaborati appena possibile."
 TESTO_NON_DISPONIBILE = "Servizio non disponibile, riprova più tardi."
 TESTO_SCELTA_NON_VALIDA = "Scelta non più valida."
+TESTO_SCELTA_IN_CORSO = "Scelta già in elaborazione."
 TESTO_ALTRO = "Lo assegnerà l'amministratore."
 
 

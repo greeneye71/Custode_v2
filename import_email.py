@@ -742,7 +742,8 @@ def elabora_allegati(ammessi: list[AllegatoEmail], voci: list[VoceFile],
                                      tipo=fr.riconoscimento.tipo,
                                      nota="errore imprevisto durante l'import",
                                      hash_sha256=fr.allegato.hash_sha256))
-        segnala_assenti(voci, ctx.db_path, precedenti)
+        segnala_assenti(voci, ctx.db_path, precedenti,
+                        scelte_del_mittente=ctx.chiedi_divisione)
     finally:
         # importa_file cancella la propria cartella; qui quelle dei file
         # non arrivati all'import (coda piena, eccezione).
@@ -766,7 +767,7 @@ def _divisione_inventario(import_id):
     return rec['divisione_id'] if rec else None
 
 
-def segnala_assenti(voci, db_path, precedenti=()):
+def segnala_assenti(voci, db_path, precedenti=(), *, scelte_del_mittente=False):
     """Apparecchi non presenti negli inventari del messaggio (3.0.3).
 
     Una segnalazione per divisione, calcolata sull'unione dei suoi inventari
@@ -777,11 +778,17 @@ def segnala_assenti(voci, db_path, precedenti=()):
 
     Se un inventario del messaggio e' rimandato (coda piena) o fallito,
     l'unione e' incompleta: nessuna segnalazione, arrivera' al giro che
-    completa il messaggio. Solo una segnalazione: nessuna scheda cambia. Un
+    completa il messaggio. Lo stesso, con `scelte_del_mittente` (Telegram),
+    per un inventario che aspetta la scelta della struttura o della divisione
+    (`scelta`): la segnalazione arriva dopo la scelta, da `rianalizza`. Per la
+    mail `scelta` non conta: quel file aspetta il superadmin, e nessuno
+    rifarebbe il conto. Solo una segnalazione: nessuna scheda cambia. Un
     errore qui non deve fermare il riepilogo.
     """
     try:
-        if any(v.tipo == 'inventario' and v.esito in ('rimandato', 'fallito')
+        if any(v.tipo == 'inventario'
+               and (v.esito in ('rimandato', 'fallito')
+                    or (scelte_del_mittente and v.scelta is not None))
                for v in voci):
             return
         gruppi, altri = {}, {}
@@ -1237,8 +1244,56 @@ def rianalizza(import_id: int, ctx: ContestoMessaggio) -> VoceFile:
                    set())
     voce.hash_sha256 = rec['hash_sha256']
     voce.scelta_mittente = True
-    segnala_assenti([voce], ctx.db_path)
+    altri, incompleto = _inventari_vicini(rec)
+    if not incompleto:
+        segnala_assenti([voce], ctx.db_path, altri)
     return voce
+
+
+# Inventari non ancora analizzati: l'unione della divisione e' incompleta.
+_STATI_NON_ANALIZZATI = ('pending', 'processing', 'failed')
+
+
+def _inventari_vicini(rec):
+    """(altri inventari, incompleto) per gli assenti di un inventario scelto.
+
+    Il record non sa da quale invio Telegram e' nato (nessuna colonna lo
+    registra, e un riavvio svuota la memoria del bot): l'invio si approssima
+    con gli inventari Telegram dello stesso mittente nati da SCADENZA_SCELTA
+    prima di questo in poi (i file di un invio nascono in qualunque ordine).
+    Scelta prudente: l'unione puo' includere un inventario di un invio vicino,
+    e allora la segnalazione dice meno, mai un "non trovato" in piu'.
+
+    - altri: quelli della stessa struttura e divisione, analizzati e non
+      annullati, che contano nell'unione;
+    - incompleto: c'e' un inventario non ancora analizzato (da assegnare, in
+      attesa della divisione o di un'analisi, fallito) che potrebbe essere
+      della stessa divisione: niente segnalazione, come in `segnala_assenti`.
+    """
+    if rec['tipo_import'] != 'inventario' or rec['divisione_id'] is None:
+        return [], False
+    try:
+        nato = datetime.strptime(rec['created_at'], _FORMATO_DATA)
+    except (TypeError, ValueError):
+        return [], True
+    dal = (nato - SCADENZA_SCELTA).strftime(_FORMATO_DATA)
+    sid, did = rec['struttura_id'], rec['divisione_id']
+    righe = query_all(
+        "SELECT id, struttura_id, divisione_id, stato FROM import_history "
+        "WHERE canale = 'telegram' AND imported_by = ? AND tipo_import = 'inventario' "
+        "AND annullato_il IS NULL AND id != ? AND created_at >= ?",
+        (rec['imported_by'], rec['id'], dal))
+    altri, incompleto = [], False
+    for r in righe:
+        if r['struttura_id'] is None:
+            incompleto = incompleto or r['stato'] in _STATI_NON_ANALIZZATI
+        elif r['struttura_id'] != sid or r['divisione_id'] not in (None, did):
+            continue
+        elif r['stato'] == 'completed' and r['divisione_id'] == did:
+            altri.append(r['id'])
+        elif r['stato'] in _STATI_NON_ANALIZZATI:
+            incompleto = True
+    return altri, incompleto
 
 
 # ---------------------------------------------------------------------------

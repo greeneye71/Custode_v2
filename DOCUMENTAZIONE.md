@@ -763,12 +763,12 @@ Dalla versione 3.0.0 la posta funziona anche con più strutture: chi è autorizz
 
 ### Invio da Telegram
 
-Dalla versione 3.1.0 i documenti si possono mandare anche a un bot Telegram, invece che per email. Il bot funziona solo se l'amministratore del server lo ha attivato (vedi la guida di installazione); in caso contrario la sezione "Telegram" di *Il mio account* non offre codici utilizzabili.
+Dalla versione 3.1.0 i documenti si possono mandare anche a un bot Telegram, invece che per email. Il bot funziona solo se l'amministratore del server lo ha attivato (vedi la guida di installazione). Senza bot la sezione "Telegram" di *Il mio account* genera comunque il codice, ma non c'è nessuno a cui mandarlo: serve solo dopo che il bot è stato configurato.
 
 **Collegare l'account.** Possono farlo i tecnici, gli admin e i superadmin attivi.
 1. In Custode apri *Il mio account* (dal menu dell'utente in alto) e premi *Collega Telegram*: compare un codice di 8 cifre, valido 10 minuti e utilizzabile una sola volta.
 2. Apri la chat con il bot e scrivi `/collega` seguito dal codice, ad esempio `/collega 12345678`. Il bot risponde "Account collegato".
-3. Dopo 5 codici errati in un'ora il bot smette di rispondere ai tentativi per un po'.
+3. Dopo 5 codici errati in un'ora il bot non controlla più i codici e risponde "Troppi tentativi, riprova più tardi." finché non è passata un'ora dai primi tentativi.
 
 Per togliere il collegamento scrivi `/scollega` al bot, oppure premi *Scollega* in *Il mio account*. Un admin lo toglie anche dalla scheda di un utente della sua struttura, il superadmin dalla scheda del tecnico. `/aiuto` mostra le istruzioni.
 
@@ -779,6 +779,10 @@ Per togliere il collegamento scrivi `/scollega` al bot, oppure premi *Scollega* 
 **Bottoni.** Se struttura o divisione non sono certe, il bot chiede a quale appartiene il file e mostra un bottone per ogni scelta possibile. Il bottone *Altro* lascia la decisione all'amministratore. Una scelta vale una volta sola: se non è più valida il bot lo dice.
 
 **Esito.** In chat ricevi una riga per file: importato (con struttura, divisione e conteggi), in revisione, già ricevuto, oppure non elaborato. Il bot non mostra i motivi dettagliati né le anomalie, che restano nell'anteprima dell'import in Custode; mostra invece, come nell'email, gli apparecchi della divisione non presenti nell'inventario. Un'analisi in attesa dell'inventario (verifiche) ti risponde a parte quando si conclude. I superadmin ricevono per email lo stesso riepilogo degli import da email, con "Canale: Telegram", e l'anteprima dell'import mostra il canale. L'annullamento entro 7 giorni funziona come per le email.
+
+**Limiti noti.**
+- Un riavvio di Custode mentre un invio aspetta uno slot di analisi libero ("Molte analisi in corso"): Telegram riconsegna i file e il bot li riprende, ma quelli già importati al primo giro compaiono come "già ricevuto" nell'esito in chat e nel riepilogo finale.
+- Dopo un riavvio i bottoni mandati prima non valgono più e non vengono riproposti: il file resta da assegnare all'amministratore. Allo stesso modo i comandi (`/collega`, `/scollega`) scritti mentre il bot era fermo vengono ignorati e vanno ripetuti.
 
 ### Configurazione IMAP
 

@@ -220,6 +220,32 @@ def test_mail_con_divisione_incerta_analizza_come_oggi(app, amb, ia):
     assert _record(app, voce.import_id)['canale'] is None
 
 
+@pytest.mark.parametrize('canale', ['telegram', None])
+def test_assenti_con_un_inventario_in_attesa_di_scelta(app, amb, ia, canale):
+    """Telegram: un inventario in attesa della scelta rende l'unione
+    incompleta, niente segnalazione. Mail: il file da assegnare aspetta il
+    superadmin, la segnalazione resta quella di oggi."""
+    conn = sqlite3.connect(app.config['DATABASE_PATH'])
+    try:
+        conn.execute("INSERT INTO apparecchi (divisione_id,struttura_id,matricola,marca,"
+                     "modello,stato) VALUES (?,?,'VECCHIO-777','ACME','Z9','funzionante')",
+                     (amb['a1'], amb['alfa']))
+        conn.commit()
+    finally:
+        conn.close()
+    ia.per_file = {'a.csv': _ric(amb, 'inventario'),
+                   'b.csv': _ric(amb, 'inventario', sicurezza='media')}
+    voci, _ = _elabora(app, [('a.csv', _csv(1)), ('b.csv', _csv(2))], canale=canale,
+                       chiedi_divisione=canale is not None)
+    a = next(v for v in voci if v.filename == 'a.csv')
+    b = next(v for v in voci if v.filename == 'b.csv')
+    assert a.esito == 'importato' and b.scelta == 'struttura'
+    if canale is None:
+        assert a.assenti is not None and not a.assenti.vuota
+    else:
+        assert a.assenti is None
+
+
 def test_verifica_con_divisione_incerta_non_chiede(app, amb, ia):
     ia.predefinito = _ric(amb, 'verifica_elettrica', divisione=None)
     (voce,), _ = _elabora(app, [('verifiche.csv', CSV_VERIFICHE)])
