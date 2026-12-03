@@ -6,8 +6,16 @@ Due thread daemon, avviati e fermati insieme allo scheduler:
   (`gestisci_update`) e chiude gli invii completi (`chiudi_invii_pronti`). Non
   analizza nulla, così resta reattivo anche durante un'analisi lunga.
 - `telegram-lavoro` prende dalla coda (`accoda`) un lavoro alla volta e lo
-  esegue (`lavora_una_volta`); i tipi di lavoro (invii, scelte) li aggiunge il
-  task successivo.
+  esegue (`lavora_una_volta`): un invio chiuso (`_LavoroInvio`) o la scelta
+  di un bottone da applicare (`_LavoroScelta`). Coda delle analisi piena: il
+  lavoro torna in fondo alla coda e si riprova dopo `RITARDO_CODA_PIENA`
+  secondi, senza fermare quelli degli altri.
+
+Il mittente si rilegge dal database a ogni lavoro: disattivato, eliminato o
+passato a un ruolo non ammesso fra l'arrivo e l'elaborazione e' uno
+sconosciuto, e nulla viene salvato o scelto a suo nome. In chat solo l'esito
+per file (`testo_esito`): mai motivi, anomalie, link o strutture fuori dal
+suo perimetro.
 
 L'offset di `getUpdates` si conferma solo fino all'aggiornamento aperto più
 vecchio (`RegistroOffset`): con aggiornamenti aperti Telegram li
@@ -17,20 +25,28 @@ pausa di `PAUSA_CON_APERTI` secondi invece del long polling.
 Il token non compare mai: né nei log (delle eccezioni si scrive solo il nome
 del tipo, mai `exc_info`), né nello stato, né nei testi della chat.
 """
+import hashlib
+import io
 import logging
 import sqlite3
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
 
 import telegram_collegamento
-from telegram_api import ErroreTelegram, TelegramAPI, token_da_ambiente
-from telegram_logica import (TESTO_AIUTO, TESTO_CODICE_ERRATO, TESTO_NON_COLLEGATO,
-                             TESTO_SOLO_FILE, TESTO_TROPPI_TENTATIVI, Documento,
-                             InvioRaccolto, LimiteFrequenza, Raccoglitore,
-                             RegistroOffset)
+from riepilogo_import_email import RiepilogoMessaggio, VoceFile
+from telegram_api import MAX_BYTE_FILE, ErroreTelegram, TelegramAPI, token_da_ambiente
+from telegram_logica import (TESTO_AIUTO, TESTO_ALTRO, TESTO_CODA_PIENA,
+                             TESTO_CODICE_ERRATO, TESTO_NON_COLLEGATO,
+                             TESTO_NON_DISPONIBILE, TESTO_SCELTA_NON_VALIDA,
+                             TESTO_SOLO_FILE, TESTO_TROPPI_TENTATIVI, Callback,
+                             Documento, InvioRaccolto, LimiteFrequenza, Raccoglitore,
+                             RegistroOffset, codifica_altro, codifica_divisione,
+                             codifica_struttura, decodifica, dividi, tastiera,
+                             testo_esito, testo_ricevuti)
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +66,14 @@ INTERVALLO_LOG_NON_COLLEGATO = 3600
 # Foto e altri media: si chiede di mandare il documento come file. Vengono
 # controllati prima di `document` perché un'animazione porta anche quel campo.
 TIPI_MEDIA = ('photo', 'video', 'audio', 'voice', 'sticker', 'video_note', 'animation')
+
+# Coda delle analisi piena: l'invio (o la scelta) si riprova dopo un minuto.
+RITARDO_CODA_PIENA = 60.0
+TESTO_ERRORE_IMPREVISTO = "Errore imprevisto: riprova più tardi."
+NOTA_TROPPO_GRANDE = 'File troppo grande (oltre 20 MB).'
+NOTA_DOWNLOAD_FALLITO = 'download non riuscito'
+NOTA_FORMATO = 'formato non supportato'
+NOTA_OLTRE = 'oltre i 10 file per invio'
 
 
 def _adesso_utc():
@@ -77,6 +101,123 @@ class Lavoro:
 
     def update_ids(self) -> list[int]:
         return []
+
+
+def _ricevuto_il() -> str:
+    return datetime.now().strftime('%d/%m/%Y %H:%M')
+
+
+@dataclass(eq=False)
+class _LavoroInvio(Lavoro):
+    """Un invio chiuso: download, `elabora_allegati`, esito, scelte, riepilogo.
+
+    `allegati` resta None fino al primo giro (download e controlli si fanno
+    una volta sola); dopo una coda piena il lavoro si riprende con gli stessi
+    allegati, e `concluse` tiene le voci gia' definitive dei giri precedenti.
+    """
+    invio: InvioRaccolto
+    allegati: list | None = None
+    voci_iniziali: list = field(default_factory=list)
+    concluse: list = field(default_factory=list)
+    avvisato_coda: bool = False
+    non_prima_di: float = 0.0
+    ricevuto_il: str = field(default_factory=_ricevuto_il)
+    # Il mittente dell'ultimo giro: serve a chiudere le voci gia' concluse se
+    # un giro successivo si ferma (utente scollegato, IA non piu' pronta).
+    mittente: object = None
+
+    def update_ids(self) -> list[int]:
+        return list(self.invio.update_ids)
+
+    def esegui(self, bot: 'Bot') -> None:
+        try:
+            bot._elabora_invio(self)
+        except Exception as e:  # noqa: BLE001
+            logger.error("Bot Telegram: invio non elaborato (%s)", type(e).__name__)
+            bot._invia(self.invio.chat_id, TESTO_ERRORE_IMPREVISTO)
+            bot.registro.concludi(self.update_ids())
+
+
+@dataclass(eq=False)
+class _LavoroScelta(Lavoro):
+    """Una scelta dai bottoni: `applica_scelta` una volta, poi `rianalizza`.
+
+    `message_id` e' il messaggio con la tastiera da togliere a scelta fatta
+    (None per una scelta automatica); `update_id` la callback che resta aperta
+    finche' la scelta non e' conclusa (None se non c'e').
+    """
+    callback: Callback
+    telegram_id: int
+    chat_id: int
+    message_id: int | None
+    update_id: int | None
+    applicata: bool = False
+    avvisato_coda: bool = False
+    non_prima_di: float = 0.0
+    ricevuto_il: str = field(default_factory=_ricevuto_il)
+
+    def update_ids(self) -> list[int]:
+        return [] if self.update_id is None else [self.update_id]
+
+    def esegui(self, bot: 'Bot') -> None:
+        try:
+            bot._elabora_scelta(self)
+        except Exception as e:  # noqa: BLE001
+            logger.error("Bot Telegram: scelta non elaborata (%s)", type(e).__name__)
+            bot._invia(self.chat_id, TESTO_ERRORE_IMPREVISTO)
+            bot.registro.concludi(self.update_ids())
+
+
+def _connessione(app) -> sqlite3.Connection:
+    conn = sqlite3.connect(app.config['DATABASE_PATH'], timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _destinazioni(conn, voci) -> dict[int, tuple[str | None, str | None]]:
+    """Struttura e divisione attuali degli import delle voci, dal database."""
+    ids = sorted({v.import_id for v in voci if v.import_id is not None})
+    if not ids:
+        return {}
+    righe = conn.execute(
+        "SELECT ih.id, s.nome AS struttura, d.nome AS divisione FROM import_history ih "
+        "LEFT JOIN strutture s ON s.id = ih.struttura_id "
+        "LEFT JOIN divisioni d ON d.id = ih.divisione_id "
+        f"WHERE ih.id IN ({','.join('?' * len(ids))})", ids).fetchall()
+    return {r['id']: (r['struttura'], r['divisione']) for r in righe}
+
+
+def _definitiva(voce) -> bool:
+    """Dopo una coda piena: la voce resta com'e' o il file va ritentato?
+
+    Restano le voci senza file (formato, dimensione, download) e quelle con
+    un import vivo; un file fallito o rimandato si ritenta al giro dopo,
+    cosi' l'esito finale non lo elenca due volte.
+    """
+    if voce.hash_sha256 is None:
+        return True
+    return voce.import_id is not None and voce.esito not in ('fallito', 'rimandato')
+
+
+def _unisci(concluse, voci) -> list:
+    """Le voci finali dell'invio: quelle dei giri precedenti, poi le nuove.
+
+    Un file concluso a un giro precedente torna come "già ricevuto": quella
+    voce si toglie (una per file concluso, a parita' di nome prima), cosi'
+    resta un "già ricevuto" vero, come un doppione nello stesso invio.
+    """
+    da_togliere = [c for c in concluse if c.hash_sha256 is not None]
+    finali = list(concluse)
+    for v in voci:
+        if v.esito == 'gia_ricevuto' and v.hash_sha256 is not None:
+            uguali = [c for c in da_togliere if c.hash_sha256 == v.hash_sha256]
+            scelta = next((c for c in uguali if c.filename == v.filename),
+                          uguali[0] if uguali else None)
+            if scelta is not None:
+                da_togliere = [c for c in da_togliere if c is not scelta]
+                continue
+        finali.append(v)
+    return finali
 
 
 class Bot:
@@ -183,9 +324,12 @@ class Bot:
                 self.registro.concludi(invio.update_ids)
 
     def _invio_chiuso(self, invio: InvioRaccolto) -> None:
-        """Un invio completo. Il task 9 lo mette nella coda del thread di lavoro;
-        fino ad allora si conclude senza elaborarlo."""
-        self.registro.concludi(invio.update_ids)
+        """Un invio completo: conferma di ricezione, poi nella coda di lavoro.
+
+        Gli aggiornamenti restano aperti finche' il lavoro non e' concluso.
+        """
+        self._invia(invio.chat_id, testo_ricevuti(len(invio.documenti) + len(invio.oltre)))
+        self.accoda(_LavoroInvio(invio))
 
     # -- smistamento -------------------------------------------------------
 
@@ -233,8 +377,109 @@ class Bot:
         return True
 
     def _gestisci_callback(self, update_id: int, callback: dict) -> bool:
-        """Bottoni inline: li gestisce il task 9. Fino ad allora conclusi."""
+        """Un bottone premuto; True se concluso, False se la scelta e' in coda.
+
+        Solo chat private (le altre si ignorano senza risposta). Chi preme
+        deve essere il mittente collegato dell'import; ogni altro controllo
+        (perimetro, 24 ore, import ancora da scegliere) lo rifanno
+        `divisioni_da_chiedere` e `applica_scelta`. Qualsiasi controllo
+        fallito: "Scelta non più valida.".
+        """
+        if not isinstance(callback, dict):
+            return True
+        messaggio = callback.get('message')
+        chat = messaggio.get('chat') if isinstance(messaggio, dict) else None
+        if not isinstance(chat, dict) or chat.get('type') != 'private':
+            return True
+        telegram_id = (callback.get('from') or {}).get('id')
+        chat_id = chat.get('id')
+        if not isinstance(telegram_id, int) or not isinstance(chat_id, int):
+            return True
+        callback_id = callback.get('id')
+        message_id = messaggio.get('message_id')
+        if not isinstance(message_id, int):
+            message_id = None
+
+        scelta = decodifica(callback.get('data'))
+        mittente = self._collegato(telegram_id) if scelta is not None else None
+        rec = self._import_del_mittente(scelta.import_id, mittente.id) if mittente else None
+        if rec is None:
+            return self._scelta_non_valida(callback_id, chat_id)
+
+        if scelta.tipo == 'x':
+            self._rispondi(callback_id)
+            self._togli_tastiera(chat_id, message_id)
+            self._invia(chat_id, TESTO_ALTRO)
+            from models import log_attivita
+            with self.app.app_context():
+                log_attivita(mittente.id, 'telegram_scelta_altro', 'import_history',
+                             scelta.import_id, f"{rec['filename']}: lasciato all'amministratore",
+                             struttura_id=rec['struttura_id'])
+            return True
+
+        if scelta.tipo == 's':
+            from import_email import SceltaNonValida, divisioni_da_chiedere
+            with self.app.app_context():
+                try:
+                    divisioni = divisioni_da_chiedere(scelta.import_id, mittente.id,
+                                                      scelta.struttura_id)
+                except SceltaNonValida:
+                    return self._scelta_non_valida(callback_id, chat_id)
+                if divisioni:
+                    self._rispondi(callback_id)
+                    self._togli_tastiera(chat_id, message_id)
+                    conn = _connessione(self.app)
+                    try:
+                        self._tastiera_divisioni(conn, chat_id, scelta.import_id,
+                                                 scelta.struttura_id, rec['filename'],
+                                                 divisioni)
+                    finally:
+                        conn.close()
+                    return True
+            # Nessuna divisione da chiedere: la scelta si applica cosi'.
+            scelta = Callback('s', scelta.import_id, scelta.struttura_id, None)
+
+        self._rispondi(callback_id)
+        self.accoda(_LavoroScelta(scelta, telegram_id, chat_id, message_id, update_id))
+        return False
+
+    def _import_del_mittente(self, import_id: int, utente_id: int):
+        """L'import Telegram di `utente_id`, o None (di un altro, o inesistente)."""
+        conn = _connessione(self.app)
+        try:
+            return conn.execute(
+                "SELECT id, filename, struttura_id FROM import_history "
+                "WHERE id = ? AND imported_by = ? AND canale = 'telegram'",
+                (import_id, utente_id)).fetchone()
+        finally:
+            conn.close()
+
+    def _scelta_non_valida(self, callback_id, chat_id: int) -> bool:
+        self._rispondi(callback_id, TESTO_SCELTA_NON_VALIDA)
+        self._invia(chat_id, TESTO_SCELTA_NON_VALIDA)
         return True
+
+    def _rispondi(self, callback_id, testo: str | None = None) -> None:
+        """answerCallbackQuery: ferma l'attesa sul bottone. Errori registrati."""
+        if not isinstance(callback_id, str) or not callback_id:
+            return
+        try:
+            self.api.answer_callback(callback_id, testo)
+        except ErroreTelegram as e:
+            logger.warning("Bot Telegram: risposta al bottone non inviata: %s", e.messaggio)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Bot Telegram: risposta al bottone non inviata (%s)",
+                           type(e).__name__)
+
+    def _togli_tastiera(self, chat_id: int, message_id: int | None) -> None:
+        if message_id is None:
+            return
+        try:
+            self.api.rimuovi_tastiera(chat_id, message_id)
+        except ErroreTelegram as e:
+            logger.warning("Bot Telegram: tastiera non rimossa: %s", e.messaggio)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Bot Telegram: tastiera non rimossa (%s)", type(e).__name__)
 
     def _testo(self, telegram_id: int, chat_id: int, testo: str) -> None:
         testo = testo.strip()
@@ -324,6 +569,268 @@ class Bot:
             logger.warning("Bot Telegram: messaggio non inviato (%s)", type(e).__name__)
         return None
 
+    def _invia_testo(self, chat_id: int, testo: str) -> None:
+        """Un testo lungo in piu' messaggi entro il limite di Telegram."""
+        for parte in dividi(testo):
+            self._invia(chat_id, parte)
+
+    # -- lavori: invii -----------------------------------------------------
+
+    def _contesto(self, conn, mittente, *, con_ia: bool = True):
+        """Il contesto dell'invio come quello della mail; None se l'IA del
+        riconoscimento non e' pronta (solo con `con_ia`).
+
+        Struttura unica: la configurazione e il perimetro di quella struttura,
+        come in `email_monitor`.
+        """
+        import ai_service
+        import email_monitor
+        from import_email import ContestoMessaggio
+        from riconoscimento_struttura import perimetro
+
+        app_config = self.app.config['APP_CONFIG']
+        db_path = self.app.config['DATABASE_PATH']
+        struttura_fissa = email_monitor._struttura_unica(db_path)
+        cfg_sistema = ai_service.get_ai_config(struttura_id=struttura_fissa, config=app_config)
+        if con_ia:
+            ok, errore = ai_service.check_ai_configured(cfg_ia=cfg_sistema, uso='email')
+            if not ok:
+                logger.warning("Bot Telegram: IA del riconoscimento non pronta: %s", errore)
+                return None
+        return ContestoMessaggio(
+            mittente=mittente, perimetro=perimetro(conn, mittente, struttura_fissa),
+            oggetto='Telegram', indirizzo=mittente.email, app_config=app_config,
+            cfg_sistema=cfg_sistema, struttura_fissa=struttura_fissa,
+            uploads_path=self.app.config['UPLOADS_PATH'], db_path=db_path,
+            canale='telegram', chiedi_divisione=True)
+
+    def _prepara(self, invio: InvioRaccolto) -> tuple[list, list]:
+        """(allegati ammessi, voci dei file lasciati fuori): download e controlli.
+
+        Nessun download per un formato non ammesso o un file dichiarato oltre
+        20 MB; i controlli sui contenuti sono quelli di ogni upload.
+        """
+        import allegati
+        from werkzeug.datastructures import FileStorage
+        from import_bp import ALLOWED_IMPORT_EXT
+        from import_email import AllegatoEmail
+
+        ammessi, voci = [], []
+        for doc in invio.documenti:
+            nome, ext = doc.nome, allegati.estensione(doc.nome)
+            if ext not in ALLOWED_IMPORT_EXT:
+                voci.append(VoceFile(nome, 'ignorato', nota=NOTA_FORMATO))
+                continue
+            if doc.dimensione is not None and doc.dimensione > MAX_BYTE_FILE:
+                voci.append(VoceFile(nome, 'scartato', nota=NOTA_TROPPO_GRANDE))
+                continue
+            try:
+                dati = self.api.scarica(doc.file_id)
+            except ErroreTelegram as e:
+                if e.messaggio == NOTA_TROPPO_GRANDE:
+                    voci.append(VoceFile(nome, 'scartato', nota=NOTA_TROPPO_GRANDE))
+                else:
+                    logger.warning("Bot Telegram: download non riuscito: %s", e.messaggio)
+                    voci.append(VoceFile(nome, 'fallito', nota=NOTA_DOWNLOAD_FALLITO))
+                continue
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Bot Telegram: download non riuscito (%s)", type(e).__name__)
+                voci.append(VoceFile(nome, 'fallito', nota=NOTA_DOWNLOAD_FALLITO))
+                continue
+            errore = allegati.verifica(FileStorage(io.BytesIO(dati), filename=nome),
+                                       ALLOWED_IMPORT_EXT)
+            if errore is not None:
+                voci.append(VoceFile(nome, 'scartato', nota=errore))
+                continue
+            ammessi.append(AllegatoEmail(nome, dati, ext, hashlib.sha256(dati).hexdigest()))
+        for doc in invio.oltre:
+            voci.append(VoceFile(doc.nome, 'ignorato', nota=NOTA_OLTRE))
+        return ammessi, voci
+
+    def _elabora_invio(self, lavoro: _LavoroInvio) -> None:
+        from import_email import RIPROVA, elabora_allegati
+
+        invio = lavoro.invio
+        with self.app.app_context():
+            conn = _connessione(self.app)
+            try:
+                # Riletto adesso: fra l'arrivo e questo lavoro l'utente puo'
+                # essere stato disattivato, eliminato o cambiato di ruolo.
+                mittente = telegram_collegamento.utente_collegato(conn, invio.telegram_id)
+                if mittente is None:
+                    self._invia(invio.chat_id, TESTO_NON_COLLEGATO)
+                    self._chiudi_interrotto(conn, lavoro, in_chat=False)
+                    return
+                ctx = self._contesto(conn, mittente)
+                if ctx is None:
+                    self._invia(invio.chat_id, TESTO_NON_DISPONIBILE)
+                    self._chiudi_interrotto(conn, lavoro, in_chat=True)
+                    return
+
+                primo_giro = lavoro.allegati is None
+                if primo_giro:
+                    lavoro.allegati, lavoro.voci_iniziali = self._prepara(invio)
+                voci, esito = elabora_allegati(
+                    list(lavoro.allegati), lavoro.voci_iniziali if primo_giro else [], ctx)
+                lavoro.mittente = mittente
+
+                if esito == RIPROVA:
+                    lavoro.concluse += [v for v in voci if _definitiva(v)]
+                    if not lavoro.avvisato_coda:
+                        self._invia(invio.chat_id, TESTO_CODA_PIENA)
+                        lavoro.avvisato_coda = True
+                    lavoro.non_prima_di = self.orologio() + RITARDO_CODA_PIENA
+                    self.accoda(lavoro)
+                    return
+
+                finali = _unisci(lavoro.concluse, voci)
+                self._esito_in_chat(conn, invio.chat_id, finali)
+                self._chiedi_scelte(conn, invio, mittente, ctx, finali)
+                self._riepilogo(conn, mittente, lavoro.ricevuto_il, finali)
+                self.registro.concludi(lavoro.update_ids())
+            finally:
+                conn.close()
+
+    def _chiudi_interrotto(self, conn, lavoro: _LavoroInvio, *, in_chat: bool) -> None:
+        """Invio fermato dopo una coda piena: le voci gia' concluse hanno il loro
+        esito e il riepilogo ai superadmin; poi gli aggiornamenti si concludono."""
+        if lavoro.concluse and lavoro.mittente is not None:
+            if in_chat:
+                self._esito_in_chat(conn, lavoro.invio.chat_id, lavoro.concluse)
+            self._riepilogo(conn, lavoro.mittente, lavoro.ricevuto_il, lavoro.concluse)
+        self.registro.concludi(lavoro.update_ids())
+
+    def _esito_in_chat(self, conn, chat_id: int, voci: list) -> None:
+        if voci:
+            self._invia_testo(chat_id, testo_esito(voci, _destinazioni(conn, voci)))
+
+    def _riepilogo(self, conn, mittente, ricevuto_il: str, voci: list) -> None:
+        """Riepilogo ai superadmin; nessuna mail al mittente (ha la chat)."""
+        from riepilogo_import_email import invia_riepiloghi
+        if not voci:
+            return
+        invia_riepiloghi(self.app.config['APP_CONFIG'], conn, RiepilogoMessaggio(
+            mittente.email, mittente.nome or None, 'Telegram', ricevuto_il, voci,
+            canale='telegram'), None)
+
+    def _chiedi_scelte(self, conn, invio: InvioRaccolto, mittente, ctx, voci) -> None:
+        """I bottoni per i file che aspettano la struttura o la divisione."""
+        from import_email import SceltaNonValida, divisioni_da_chiedere
+
+        for v in voci:
+            if v.import_id is None or v.scelta not in ('struttura', 'divisione'):
+                continue
+            nome = ' '.join(str(v.filename or '').split())
+            if v.scelta == 'struttura':
+                scelte = [(s.nome, codifica_struttura(v.import_id, s.id))
+                          for s in ctx.perimetro]
+                self._invia(invio.chat_id, f"{nome}: a quale struttura appartiene?",
+                            tastiera(scelte, codifica_altro(v.import_id)))
+                continue
+            rec = conn.execute("SELECT struttura_id FROM import_history WHERE id = ?",
+                               (v.import_id,)).fetchone()
+            if rec is None or rec['struttura_id'] is None:
+                continue
+            sid = rec['struttura_id']
+            try:
+                divisioni = divisioni_da_chiedere(v.import_id, mittente.id, sid)
+            except SceltaNonValida:
+                continue
+            if divisioni:
+                self._tastiera_divisioni(conn, invio.chat_id, v.import_id, sid,
+                                         v.filename, divisioni)
+                continue
+            # Nessuna divisione da chiedere (P2): con una sola divisione attiva
+            # la scelta e' quella; senza divisioni resta all'amministratore.
+            attive = [r['id'] for r in conn.execute(
+                "SELECT id FROM divisioni WHERE struttura_id = ? AND attiva = 1 "
+                "ORDER BY id", (sid,)).fetchall()]
+            if len(attive) == 1:
+                self.accoda(_LavoroScelta(Callback('d', v.import_id, sid, attive[0]),
+                                          invio.telegram_id, invio.chat_id, None, None))
+            else:
+                self._invia(invio.chat_id, f"{nome}: {TESTO_ALTRO}")
+
+    def _tastiera_divisioni(self, conn, chat_id: int, import_id: int, struttura_id: int,
+                            filename, divisioni) -> None:
+        riga = conn.execute("SELECT nome FROM strutture WHERE id = ?",
+                            (struttura_id,)).fetchone()
+        nome = ' '.join(str(filename or '').split())
+        struttura = ' '.join(str(riga['nome'] if riga else '').split())
+        scelte = [(n, codifica_divisione(import_id, struttura_id, d)) for d, n in divisioni]
+        self._invia(chat_id, f"{nome}: per quale divisione di {struttura}?",
+                    tastiera(scelte, codifica_altro(import_id)))
+
+    # -- lavori: scelte ----------------------------------------------------
+
+    def _elabora_scelta(self, lavoro: _LavoroScelta) -> None:
+        from import_email import CodaPiena, SceltaNonValida, applica_scelta, rianalizza
+
+        cb = lavoro.callback
+        with self.app.app_context():
+            conn = _connessione(self.app)
+            try:
+                mittente = telegram_collegamento.utente_collegato(conn, lavoro.telegram_id)
+                try:
+                    if mittente is None:
+                        raise SceltaNonValida(TESTO_SCELTA_NON_VALIDA)
+                    if not lavoro.applicata:
+                        applica_scelta(cb.import_id, mittente.id, cb.struttura_id,
+                                       cb.divisione_id)
+                        lavoro.applicata = True
+                    # Ogni giro, anche dopo la coda piena, rifa' i controlli:
+                    # rianalizza rilegge mittente, perimetro e divisione.
+                    voce = rianalizza(cb.import_id, self._contesto(conn, mittente,
+                                                                   con_ia=False))
+                except SceltaNonValida:
+                    self._invia(lavoro.chat_id, TESTO_SCELTA_NON_VALIDA)
+                    self.registro.concludi(lavoro.update_ids())
+                    return
+                except CodaPiena:
+                    if not lavoro.avvisato_coda:
+                        self._invia(lavoro.chat_id, TESTO_CODA_PIENA)
+                        lavoro.avvisato_coda = True
+                    lavoro.non_prima_di = self.orologio() + RITARDO_CODA_PIENA
+                    self.accoda(lavoro)
+                    return
+
+                self._togli_tastiera(lavoro.chat_id, lavoro.message_id)
+                self._esito_in_chat(conn, lavoro.chat_id, [voce])
+                self._riepilogo(conn, mittente, lavoro.ricevuto_il, [voce])
+                self.registro.concludi(lavoro.update_ids())
+            finally:
+                conn.close()
+
+    # -- fine dell'attesa dell'inventario ----------------------------------
+
+    def notifica_attese(self, riepiloghi) -> None:
+        """L'esito finale in chat per gli import Telegram chiusi da `controlla_attese`.
+
+        Solo se chi ha mandato il file e' ancora collegato e ammesso.
+        """
+        conn = _connessione(self.app)
+        try:
+            for r in riepiloghi:
+                if getattr(r, 'canale', None) != 'telegram':
+                    continue
+                for v in r.voci:
+                    if v.import_id is None:
+                        continue
+                    riga = conn.execute(
+                        "SELECT ih.imported_by, u.telegram_id FROM import_history ih "
+                        "JOIN utenti u ON u.id = ih.imported_by "
+                        "WHERE ih.id = ? AND ih.canale = 'telegram'",
+                        (v.import_id,)).fetchone()
+                    if riga is None or riga['telegram_id'] is None:
+                        continue
+                    mittente = telegram_collegamento.utente_collegato(conn, riga['telegram_id'])
+                    if mittente is None or mittente.id != riga['imported_by']:
+                        continue
+                    # Chat privata: il suo id e' quello dell'utente Telegram.
+                    self._esito_in_chat(conn, riga['telegram_id'], [v])
+        finally:
+            conn.close()
+
     # -- coda del thread di lavoro -----------------------------------------
 
     def accoda(self, lavoro: Lavoro) -> None:
@@ -384,6 +891,21 @@ def stato() -> dict:
 
 def bot_attivo() -> Bot | None:
     return _bot
+
+
+def notifica_attese(riepiloghi) -> None:
+    """Esito in chat degli import Telegram la cui attesa si e' chiusa.
+
+    Chiamata dallo scheduler dopo `import_email.controlla_attese`; senza bot
+    non fa nulla, e non solleva mai.
+    """
+    bot = bot_attivo()
+    if bot is None or not riepiloghi:
+        return
+    try:
+        bot.notifica_attese(riepiloghi)
+    except Exception as e:  # noqa: BLE001
+        logger.error("Bot Telegram: esito delle attese non inviato (%s)", type(e).__name__)
 
 
 def avvia(app) -> Bot | None:

@@ -152,10 +152,13 @@ class BackgroundScheduler:
         except Exception as e:
             logger.error(f"Errore controllo email: {e}")
         # Le verifiche in attesa dell'inventario si chiudono anche con IMAP spento.
+        # Per gli import arrivati da Telegram l'esito finale va anche in chat.
         try:
             import import_email
+            import telegram_bot
             with self.app.app_context():
-                import_email.controlla_attese(self.app.config['APP_CONFIG'])
+                riepiloghi = import_email.controlla_attese(self.app.config['APP_CONFIG'])
+                telegram_bot.notifica_attese(riepiloghi)
         except Exception as e:
             logger.error(f"Errore controllo attese inventario: {e}")
 
