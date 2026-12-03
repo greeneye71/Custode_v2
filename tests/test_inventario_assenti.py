@@ -115,6 +115,28 @@ def test_quasi_uguale_tolto_dai_non_trovati(db):
     assert letto_male not in {x.id for x in a.non_trovati}
 
 
+def test_uguale_dopo_normalizzazione_va_tra_i_simili(db):
+    # L'abbinamento dell'import cerca la matricola esatta: 'sn 1234' non prende
+    # 'SN-1234' e creerebbe un doppione.
+    scheda = _apparecchio(db.conn, db.d1, db.sid, 'SN-1234')
+    _riga(db.conn, db.iid, 21, matricola='sn 1234')
+    db.conn.commit()
+    a = calcola(db.conn, db.d1, [db.iid])
+    assert [(q.apparecchio.id, q.matricola_inventario) for q in a.quasi_uguali] == [
+        (scheda, 'sn 1234')]
+
+
+def test_matricola_ambigua_due_schede_tra_i_simili(db):
+    # Due schede con la stessa matricola: la riga resta senza abbinamento.
+    prima = _apparecchio(db.conn, db.d1, db.sid, 'DUP-5555', modello='A')
+    seconda = _apparecchio(db.conn, db.d1, db.sid, 'DUP-5555', modello='B')
+    _riga(db.conn, db.iid, 22, matricola='DUP-5555')
+    db.conn.commit()
+    a = calcola(db.conn, db.d1, [db.iid])
+    assert {q.apparecchio.id for q in a.quasi_uguali} == {prima, seconda}
+    assert not {prima, seconda} & {x.id for x in a.non_trovati}
+
+
 def test_divisione_sbagliata(db):
     vuoto = _import(db.conn, db.d1, db.sid)
     _riga(db.conn, vuoto, 1, matricola='ZZZ-1')
@@ -171,5 +193,5 @@ def test_righe_testo_gruppi_e_avviso():
                 quasi_uguali=[QuasiUguale(_app(3), 'SN8')], divisione_sbagliata=True)
     testo = '\n'.join(righe_testo(a))
     assert testo.index('Attenzione') < testo.index('Non trovati') \
-        < testo.index('quasi uguale') < testo.index('Senza matricola')
+        < testo.index('Matricola simile') < testo.index('Senza matricola')
     assert 'nel file: SN8' in testo

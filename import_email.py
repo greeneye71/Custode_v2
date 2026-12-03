@@ -514,16 +514,22 @@ def gia_ricevuto(hash_sha256: str, mittente: Mittente, struttura_ids: list[int])
     Conta un import di una struttura del perimetro del mittente, oppure uno
     ancora senza struttura arrivato dallo stesso mittente.
     """
+    return import_precedente(hash_sha256, mittente, struttura_ids) is not None
+
+
+def import_precedente(hash_sha256: str, mittente: Mittente,
+                      struttura_ids: list[int]) -> int | None:
+    """L'id dell'import che rende `gia_ricevuto` lo stesso file, o None."""
     condizione, parametri = "(struttura_id IS NULL AND imported_by = ?)", [mittente.id]
     if struttura_ids:
         segnaposto = ','.join('?' * len(struttura_ids))
         condizione = f"(struttura_id IN ({segnaposto}) OR {condizione})"
         parametri = [*struttura_ids, mittente.id]
     riga = query_one(
-        "SELECT 1 FROM import_history WHERE hash_sha256 = ? AND stato != 'failed' "
-        f"AND annullato_il IS NULL AND {condizione} LIMIT 1",
+        "SELECT id FROM import_history WHERE hash_sha256 = ? AND stato != 'failed' "
+        f"AND annullato_il IS NULL AND {condizione} ORDER BY id DESC LIMIT 1",
         (hash_sha256, *parametri))
-    return riga is not None
+    return riga['id'] if riga else None
 
 
 _AUTO_PRECEDENZE = {'bulk', 'junk', 'auto_reply'}
@@ -629,11 +635,16 @@ def _elabora_allegati(msg, ctx):
     ammessi, voci = prepara_allegati(msg)
     struttura_ids = [s.id for s in ctx.perimetro]
 
-    da_riconoscere, visti = [], set()
+    da_riconoscere, visti, precedenti = [], set(), []
     for a in ammessi:
-        if a.hash_sha256 in visti or gia_ricevuto(a.hash_sha256, ctx.mittente,
-                                                  struttura_ids):
+        precedente = (None if a.hash_sha256 in visti else
+                      import_precedente(a.hash_sha256, ctx.mittente, struttura_ids))
+        if a.hash_sha256 in visti or precedente is not None:
             voci.append(VoceFile(a.filename, 'gia_ricevuto', nota='già ricevuto'))
+            if precedente is not None:
+                # Un messaggio ripreso dopo la coda piena: l'inventario gia'
+                # importato al primo giro conta nell'unione della sua divisione.
+                precedenti.append(precedente)
             continue
         visti.add(a.hash_sha256)
         da_riconoscere.append(a)
@@ -667,7 +678,7 @@ def _elabora_allegati(msg, ctx):
                 voci.append(VoceFile(fr.allegato.filename, 'fallito',
                                      tipo=fr.riconoscimento.tipo,
                                      nota="errore imprevisto durante l'import"))
-        segnala_assenti(voci, ctx.db_path)
+        segnala_assenti(voci, ctx.db_path, precedenti)
     finally:
         # importa_file cancella la propria cartella; qui quelle dei file
         # non arrivati all'import (coda piena, eccezione).
@@ -678,34 +689,57 @@ def _elabora_allegati(msg, ctx):
 _ESITI_CON_ASSENTI = ('importato', 'da_confermare')
 
 
-def segnala_assenti(voci, db_path):
+def _divisione_inventario(import_id):
+    """La divisione di un inventario analizzato, o None.
+
+    Solo inventari analizzati: un import fermo prima dell'analisi (IA della
+    struttura non utilizzabile) non ha righe, e farebbe risultare assente
+    l'intera divisione.
+    """
+    rec = query_one("SELECT divisione_id FROM import_history WHERE id = ? "
+                    "AND tipo_import = 'inventario' AND stato = 'completed'",
+                    (import_id,))
+    return rec['divisione_id'] if rec else None
+
+
+def segnala_assenti(voci, db_path, precedenti=()):
     """Apparecchi non presenti negli inventari del messaggio (3.0.3).
 
     Una segnalazione per divisione, calcolata sull'unione dei suoi inventari
     (un inventario spezzato in due file non da' falsi "non trovati") e messa
-    sulla prima voce del gruppo. Solo una segnalazione: nessuna scheda cambia.
-    Un errore qui non deve fermare il riepilogo.
+    sulla prima voce importata o in anteprima del gruppo. `precedenti`: import
+    dello stesso messaggio fatti a un giro precedente (file ora "già
+    ricevuti"), che contano nell'unione senza portare la segnalazione.
+
+    Se un inventario del messaggio e' rimandato (coda piena) o fallito,
+    l'unione e' incompleta: nessuna segnalazione, arrivera' al giro che
+    completa il messaggio. Solo una segnalazione: nessuna scheda cambia. Un
+    errore qui non deve fermare il riepilogo.
     """
     try:
-        gruppi = {}
+        if any(v.tipo == 'inventario' and v.esito in ('rimandato', 'fallito')
+               for v in voci):
+            return
+        gruppi, altri = {}, {}
         for v in voci:
             if (v.tipo != 'inventario' or v.import_id is None
                     or v.esito not in _ESITI_CON_ASSENTI):
                 continue
-            # Solo inventari analizzati: un import fermo prima dell'analisi
-            # (IA della struttura non utilizzabile) non ha righe, e farebbe
-            # risultare assente l'intera divisione.
-            rec = query_one("SELECT divisione_id FROM import_history "
-                            "WHERE id = ? AND stato = 'completed'", (v.import_id,))
-            if rec and rec['divisione_id'] is not None:
-                gruppi.setdefault(rec['divisione_id'], []).append(v)
+            divisione_id = _divisione_inventario(v.import_id)
+            if divisione_id is not None:
+                gruppi.setdefault(divisione_id, []).append(v)
         if not gruppi:
             return
+        for import_id in precedenti:
+            divisione_id = _divisione_inventario(import_id)
+            if divisione_id in gruppi:
+                altri.setdefault(divisione_id, []).append(import_id)
         conn = sqlite3.connect(db_path, timeout=10)
         try:
             for divisione_id, gruppo in gruppi.items():
                 assenti = inventario_assenti.calcola(
-                    conn, divisione_id, [v.import_id for v in gruppo])
+                    conn, divisione_id,
+                    [v.import_id for v in gruppo] + altri.get(divisione_id, []))
                 if assenti is not None and not assenti.vuota:
                     gruppo[0].assenti = assenti
         finally:

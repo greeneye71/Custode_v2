@@ -15,7 +15,8 @@
         Apparecchi della divisione non presenti nell'inventario ({{ assenti.totale }})
     </div>
     <div class="card-body">
-        <p class="text-muted small mb-2">Nessuno viene dismesso: controlla e dismetti a mano dalla scheda.</p>
+        <p class="text-muted small mb-2">Nessuno viene dismesso: controlla e dismetti a mano dalla scheda.
+            {% if import_rec.completed_at %}Elenco calcolato sulla situazione attuale della divisione.{% endif %}</p>
         {% if assenti.divisione_sbagliata %}
         <div class="alert alert-warning py-2 small">
             Nessun apparecchio della divisione è stato trovato nell'inventario: la divisione potrebbe essere sbagliata.
@@ -26,7 +27,7 @@
         {{ elenco(assenti.non_trovati) }}
         {% endif %}
         {% if assenti.quasi_uguali %}
-        <h6 class="mb-1">Matricola quasi uguale (possibile errore di lettura)</h6>
+        <h6 class="mb-1">Matricola simile a una riga del file (possibile errore di lettura o doppione)</h6>
         <ul class="list-unstyled mb-2 small">
             {% for q in assenti.quasi_uguali %}
             <li>

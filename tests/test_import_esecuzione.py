@@ -476,6 +476,40 @@ def test_esegui_inventario_con_assenti_torna_all_anteprima(client, app, ambiente
                          (ambiente['aid'],))['stato'] == 'funzionante'
 
 
+def _utente_di_d1(app, ambiente):
+    from models import execute
+    with app.app_context():
+        uid = execute(
+            "INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,struttura_id,"
+            "primo_accesso) VALUES ('utented1@i.it',?,'U','D','utente',?,0)",
+            (generate_password_hash('Passw0rd!'), ambiente['sid'])).lastrowid
+        execute("INSERT INTO utenti_divisioni (utente_id, divisione_id, ruolo_divisione) "
+                "VALUES (?, ?, 'utente')", (uid, ambiente['d1']))
+
+
+def test_utente_vede_assenti_solo_sull_inventario(client, app, ambiente):
+    _utente_di_d1(app, ambiente)
+    inv, _ = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    ver, _ = _import_con_righe(app, ambiente, 'verifica_elettrica', [
+        ({'matricola': 'ALTRA-9', 'data_verifica': '2026-01-10', 'esito': 'positivo'}, None)])
+    entra(client, 'utented1@i.it')
+    pagina_inv = client.get(f'/import/{inv["id"]}/preview').data.decode('utf-8')
+    pagina_ver = client.get(f'/import/{ver["id"]}/preview').data.decode('utf-8')
+    assert 'id="assenti"' in pagina_inv and 'ESI-001' in pagina_inv
+    assert 'id="assenti"' not in pagina_ver
+
+
+def test_import_annullato_senza_sezione(client, app, ambiente):
+    from models import execute
+    rec, _ = _import_con_righe(app, ambiente, 'inventario', _nuove_schede())
+    with app.app_context():
+        execute("UPDATE import_history SET completed_at = datetime('now'), "
+                "annullato_il = datetime('now') WHERE id = ?", (rec['id'],))
+    entra(client, 'adminesec@i.it')
+    pagina = client.get(f'/import/{rec["id"]}/preview').data.decode('utf-8')
+    assert 'id="assenti"' not in pagina
+
+
 def test_matricola_con_html_escapata(client, app, ambiente):
     from models import execute
     with app.app_context():

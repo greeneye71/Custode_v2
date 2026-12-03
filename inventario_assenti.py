@@ -111,7 +111,10 @@ def calcola(conn, divisione_id, import_ids):
     abbinati |= {r[0] for r in conn.execute(
         f"SELECT id FROM apparecchi WHERE import_id IN ({ph})", ids)}
 
-    nel_file = []
+    # Matricole delle righe non abbinate, per lunghezza: il confronto guarda
+    # solo le lunghezze L-1, L, L+1, cosi' una divisione grande non costa
+    # attivi x righe chiamate a ogni apertura dell'anteprima.
+    nel_file = {}
     for (dati,) in conn.execute(
             f"SELECT dati_estratti FROM import_preview WHERE import_id IN ({ph}) "
             "AND apparecchio_match_id IS NULL ORDER BY import_id, riga_numero", ids):
@@ -121,7 +124,8 @@ def calcola(conn, divisione_id, import_ids):
             continue
         normalizzata = normalizza_matricola(matricola)
         if normalizzata:
-            nel_file.append((normalizzata, str(matricola).strip()))
+            nel_file.setdefault(len(normalizzata), []).append(
+                (normalizzata, str(matricola).strip()))
 
     esito = Assenti()
     for app in attivi:
@@ -131,8 +135,13 @@ def calcola(conn, divisione_id, import_ids):
         if not propria:
             esito.senza_matricola.append(app)
             continue
-        simile = next((originale for norm, originale in nel_file
-                       if quasi_uguali(propria, norm)), None)
+        # Uguale dopo la normalizzazione (SN-1234 / sn1234) o ambigua: l'abbinamento
+        # dell'import cerca la matricola esatta, quindi la riga non l'ha presa e
+        # creerebbe un doppione. Stesso gruppo degli errori di lettura.
+        candidate = [c for n in (len(propria) - 1, len(propria), len(propria) + 1)
+                     for c in nel_file.get(n, ())]
+        simile = next((originale for norm, originale in candidate
+                       if norm == propria or quasi_uguali(propria, norm)), None)
         if simile is not None:
             esito.quasi_uguali.append(QuasiUguale(app, simile))
         else:
@@ -174,7 +183,7 @@ def righe_testo(assenti: Assenti, limite: int = LIMITE_RIGHE_MAIL) -> list:
                      "nell'inventario. La divisione potrebbe essere sbagliata.")
     righe += _gruppo("Non trovati",
                      [_descrivi(a) for a in assenti.non_trovati], limite)
-    righe += _gruppo("Matricola quasi uguale (possibile errore di lettura)",
+    righe += _gruppo("Matricola simile a una riga del file (possibile errore di lettura o doppione)",
                      [f"{_descrivi(q.apparecchio)}; nel file: "
                       f"{_una_riga(q.matricola_inventario)}"
                       for q in assenti.quasi_uguali], limite)

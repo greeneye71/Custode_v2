@@ -912,10 +912,12 @@ def _assenti(import_rec):
     """Apparecchi della divisione non presenti in un inventario analizzato (3.0.3).
 
     None per gli altri tipi, per un import senza divisione o non ancora
-    analizzato: senza righe risulterebbe assente l'intera divisione.
+    analizzato (senza righe risulterebbe assente l'intera divisione) e per un
+    import annullato. Si calcola sulla situazione attuale della divisione: per
+    un import confermato da tempo il template lo dice.
     """
     if (import_rec['tipo_import'] != 'inventario' or not import_rec.get('divisione_id')
-            or import_rec['stato'] != 'completed'):
+            or import_rec['stato'] != 'completed' or import_rec.get('annullato_il')):
         return None
     return inventario_assenti.calcola(get_db(), import_rec['divisione_id'],
                                       [import_rec['id']])
@@ -1129,8 +1131,8 @@ def esegui(id):
         rec = query_one("SELECT * FROM import_history WHERE id = ?", (id,))
         assenti = _assenti(rec) if rec else None
         if assenti is not None and not assenti.vuota:
-            flash(f"{assenti.totale} apparecchi della divisione non sono "
-                  "nell'inventario: controlla l'elenco.", 'warning')
+            flash("Alcuni apparecchi della divisione non risultano nell'inventario: "
+                  "controlla l'elenco.", 'warning')
             return redirect(url_for('import.preview', id=id, _anchor='assenti'))
         return redirect(url_for('apparecchi.lista'))
     elif tipo == 'verbale_manutenzione':

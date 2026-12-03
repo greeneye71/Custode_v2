@@ -43,6 +43,8 @@ class IAFinta:
         self.predefinito = {}
         self.riconoscimenti = 0
         self.analisi = []
+        # Righe dei successivi inventari analizzati; vuota = INVENTARIO.
+        self.inventari = []
 
     def __call__(self, cfg_ia, sistema, testo_utente, *, modello, max_tokens,
                  pdf_path=None, timeout=None):
@@ -53,7 +55,7 @@ class IAFinta:
             return RispostaIA(json.dumps(risposta), 50, 5, 'end_turn', False)
         if sistema == ai_service.INVENTORY_SYSTEM_PROMPT:
             self.analisi.append('inventario')
-            testo = json.dumps(INVENTARIO)
+            testo = json.dumps(self.inventari.pop(0) if self.inventari else INVENTARIO)
         elif sistema == ai_service.VERIFICA_BATCH_SYSTEM_PROMPT:
             self.analisi.append('verifica_elettrica')
             testo = json.dumps(VERIFICHE)
@@ -518,19 +520,59 @@ def test_inventario_segnala_apparecchi_assenti(app, amb, ia, invii):
     assert 'VECCHIO-777' in riepilogo and f'/apparecchi/{assente}' in riepilogo
     conferma = [c for d, _, c in invii if d == 'tecnico@ditta.it'][-1]
     assert 'VECCHIO-777' in conferma
+    # N-100 abbinato e N-101 appena inserito dall'import: non segnalati.
+    sezione = riepilogo[riepilogo.index("non presenti nell'inventario"):]
+    assert 'N-100' not in sezione and 'N-101' not in sezione
     # Nessuna scheda cambia stato.
     assert _q(app, "SELECT stato FROM apparecchi WHERE id = ?",
               (assente,))[0]['stato'] == 'funzionante'
 
 
+PRIMA_META = [{'marca': 'ACME', 'modello': 'Z9',
+               'matricola': 'META-1111'}]
+SECONDA_META = [{'marca': 'ACME', 'modello': 'Z9',
+                 'matricola': 'META-2222'}]
+
+
+def _divisione_spezzata(app, amb):
+    """A1 con due apparecchi presenti in due file diversi e uno assente."""
+    for matricola in ('META-1111', 'META-2222', 'VECCHIO-777'):
+        _apparecchio_in(app, amb['a1'], amb['alfa'], matricola)
+
+
 def test_due_inventari_stessa_divisione_una_segnalazione(app, amb, ia, invii):
-    _apparecchio_in(app, amb['a1'], amb['alfa'], 'N-100')
-    _apparecchio_in(app, amb['a1'], amb['alfa'], 'VECCHIO-777')
+    _divisione_spezzata(app, amb)
     ia.predefinito = _ric(amb, 'inventario')
+    ia.inventari = [PRIMA_META, SECONDA_META]
     casella = CasellaFinta({b'1': _messaggio(TECNICO, [('inv1.csv', _csv(100)),
                                                        ('inv2.csv', _csv(200))])})
     _elabora(app, casella, b'1')
-    assert _riepilogo(invii).count('VECCHIO-777') == 1
+    riepilogo = _riepilogo(invii)
+    assert riepilogo.count('VECCHIO-777') == 1
+    # Ognuno dei due e' nell'altro file: l'unione non li segnala.
+    assert 'META-1111' not in riepilogo and 'META-2222' not in riepilogo
+
+
+def test_inventario_rimandato_niente_segnalazione_poi_unione(app, amb, ia, invii,
+                                                            monkeypatch):
+    from import_email import FATTO, RIPROVA
+    _divisione_spezzata(app, amb)
+    originale = coda_import.prenota
+    risposte = iter([True])
+    monkeypatch.setattr(coda_import, 'prenota', lambda *a, **k: next(risposte, False))
+    ia.predefinito = _ric(amb, 'inventario')
+    ia.inventari = [PRIMA_META, SECONDA_META]
+    casella = CasellaFinta({b'1': _messaggio(TECNICO, [('inv1.csv', _csv(100)),
+                                                       ('inv2.csv', _csv(200))])})
+    # Primo giro: il secondo file resta in coda, l'unione e' incompleta.
+    assert _elabora(app, casella, b'1') == RIPROVA
+    assert "non presenti nell'inventario" not in _riepilogo(invii)
+    # Secondo giro: il primo file e' gia' ricevuto ma conta nell'unione.
+    monkeypatch.setattr(coda_import, 'prenota', originale)
+    assert _elabora(app, casella, b'1') == FATTO
+    riepilogo = _riepilogo(invii)
+    assert riepilogo.count('VECCHIO-777') == 1
+    assert 'META-1111' not in riepilogo and 'META-2222' not in riepilogo
 
 
 def test_inventario_da_assegnare_senza_segnalazione(app, amb, ia, invii):
