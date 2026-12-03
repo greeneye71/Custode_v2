@@ -492,3 +492,63 @@ def test_mittente_sconosciuto_con_solo_allegati_non_importabili_non_produce_riep
                                              [('note.txt', b'testo qualsiasi')])})
     assert _elabora(app, casella, b'1') == FATTO
     assert invii == []
+
+
+# ---------------------------------------------------------------------------
+# 3.0.3: apparecchi della divisione non presenti nell'inventario
+# ---------------------------------------------------------------------------
+
+def _apparecchio_in(app, divisione_id, struttura_id, matricola):
+    from models import execute
+    with app.app_context():
+        return execute(
+            "INSERT INTO apparecchi (divisione_id, struttura_id, matricola, marca, modello) "
+            "VALUES (?, ?, ?, 'ACME', 'Z9')", (divisione_id, struttura_id, matricola)
+        ).lastrowid
+
+
+def test_inventario_segnala_apparecchi_assenti(app, amb, ia, invii):
+    _apparecchio_in(app, amb['a1'], amb['alfa'], 'N-100')
+    assente = _apparecchio_in(app, amb['a1'], amb['alfa'], 'VECCHIO-777')
+    ia.predefinito = _ric(amb, 'inventario')
+    casella = CasellaFinta({b'1': _messaggio(TECNICO, [('inventario.csv', _csv(100))])})
+    _elabora(app, casella, b'1')
+    riepilogo = _riepilogo(invii)
+    assert "non presenti nell'inventario" in riepilogo
+    assert 'VECCHIO-777' in riepilogo and f'/apparecchi/{assente}' in riepilogo
+    conferma = [c for d, _, c in invii if d == 'tecnico@ditta.it'][-1]
+    assert 'VECCHIO-777' in conferma
+    # Nessuna scheda cambia stato.
+    assert _q(app, "SELECT stato FROM apparecchi WHERE id = ?",
+              (assente,))[0]['stato'] == 'funzionante'
+
+
+def test_due_inventari_stessa_divisione_una_segnalazione(app, amb, ia, invii):
+    _apparecchio_in(app, amb['a1'], amb['alfa'], 'N-100')
+    _apparecchio_in(app, amb['a1'], amb['alfa'], 'VECCHIO-777')
+    ia.predefinito = _ric(amb, 'inventario')
+    casella = CasellaFinta({b'1': _messaggio(TECNICO, [('inv1.csv', _csv(100)),
+                                                       ('inv2.csv', _csv(200))])})
+    _elabora(app, casella, b'1')
+    assert _riepilogo(invii).count('VECCHIO-777') == 1
+
+
+def test_inventario_da_assegnare_senza_segnalazione(app, amb, ia, invii):
+    _apparecchio_in(app, amb['a1'], amb['alfa'], 'VECCHIO-777')
+    ia.predefinito = _ric(amb, 'inventario', sicurezza='bassa')
+    casella = CasellaFinta({b'1': _messaggio(TECNICO, [('inventario.csv', _csv(100))])})
+    _elabora(app, casella, b'1')
+    assert "non presenti nell'inventario" not in _riepilogo(invii)
+
+
+def test_errore_nella_segnalazione_non_ferma_il_riepilogo(app, amb, ia, invii, monkeypatch):
+    import inventario_assenti
+
+    def _rotto(*a, **k):
+        raise RuntimeError('rotto')
+    monkeypatch.setattr(inventario_assenti, 'calcola', _rotto)
+    _apparecchio_in(app, amb['a1'], amb['alfa'], 'VECCHIO-777')
+    ia.predefinito = _ric(amb, 'inventario')
+    casella = CasellaFinta({b'1': _messaggio(TECNICO, [('inventario.csv', _csv(100))])})
+    _elabora(app, casella, b'1')
+    assert 'Esito: importato' in _riepilogo(invii)

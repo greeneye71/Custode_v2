@@ -7,7 +7,8 @@ ripuliti dagli a capo perche' non finiscano mai in un header.
 
 La conferma al mittente e' volutamente povera: nome del file, esito e, solo per
 i file importati, la struttura. Mai motivo, anomalie, conteggi o nomi di altre
-strutture.
+strutture. Unica eccezione (3.0.3): gli apparecchi della divisione non presenti
+nell'inventario, che stanno nel perimetro di chi ha spedito il file.
 """
 import logging
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from email.mime.text import MIMEText
 
 import posta
 import stato_sistema
+from inventario_assenti import righe_testo
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +37,9 @@ class VoceFile:
     aggiornati: list[str] = field(default_factory=list)
     anomalie: list[str] = field(default_factory=list)
     nota: str | None = None
+    # inventario_assenti.Assenti, solo sulla prima voce di un gruppo di
+    # inventari della stessa divisione (3.0.3).
+    assenti: object = None
 
 
 @dataclass
@@ -102,9 +107,20 @@ def componi_riepilogo(r):
             righe.append(f"  Scadenza: {_riga(v.nota)}")
         elif v.nota:
             righe.append(f"  Nota: {v.nota}")
+        righe += _sezione_assenti(v)
         if v.import_id is not None:
             righe.append(f"  Apri: /import/{int(v.import_id)}/preview")
     return oggetto, '\n'.join(righe) + '\n'
+
+
+TITOLO_ASSENTI = ("  Apparecchi della divisione non presenti nell'inventario "
+                  "(da verificare, nessuno è stato dismesso):")
+
+
+def _sezione_assenti(v):
+    if v.assenti is None or v.assenti.vuota:
+        return []
+    return [TITOLO_ASSENTI] + righe_testo(v.assenti)
 
 
 def _stato_per_mittente(v):
@@ -121,7 +137,9 @@ def componi_conferma_mittente(r):
     """(oggetto, corpo) per chi ha spedito la mail."""
     oggetto = f"Custode: ricevuti {len(r.voci)} file"
     righe = ["Abbiamo ricevuto la tua mail. Esito per ciascun file:", '']
-    righe += [f"- {_riga(v.filename)}: {_stato_per_mittente(v)}" for v in r.voci]
+    for v in r.voci:
+        righe.append(f"- {_riga(v.filename)}: {_stato_per_mittente(v)}")
+        righe += _sezione_assenti(v)
     return oggetto, '\n'.join(righe) + '\n'
 
 

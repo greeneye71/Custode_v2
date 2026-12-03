@@ -136,3 +136,36 @@ def test_chiave_di_sistema(client, app, monkeypatch):
     assert r.status_code == 302
     assert salvate and salvate[-1]['email_import_notifiche'] == 'ufficio@x.it'
     assert app.config['APP_CONFIG']['email_import_notifiche'] == 'ufficio@x.it'
+
+
+# ---------------------------------------------------------------------------
+# 3.0.3: apparecchi della divisione non presenti nell'inventario
+# ---------------------------------------------------------------------------
+
+def _con_assenti():
+    from inventario_assenti import Apparecchio, Assenti
+    r = _riepilogo()
+    r.voci[0].assenti = Assenti(non_trovati=[
+        Apparecchio(41, 'Philips', 'MX40', 'SN-ASSENTE', 'Sala 2')])
+    return r
+
+
+def test_riepilogo_mostra_assenti():
+    _, corpo = componi_riepilogo(_con_assenti())
+    assert "non presenti nell'inventario" in corpo
+    assert 'SN-ASSENTE' in corpo and '/apparecchi/41' in corpo
+    assert 'nessuno è stato dismesso' in corpo
+
+
+def test_conferma_mittente_mostra_assenti():
+    _, corpo = componi_conferma_mittente(_con_assenti())
+    assert 'SN-ASSENTE' in corpo and '/apparecchi/41' in corpo
+    assert 'Motivo' not in corpo and 'Anomalia' not in corpo
+
+
+def test_senza_assenti_nessuna_sezione():
+    from inventario_assenti import Assenti
+    r = _riepilogo()
+    r.voci[0].assenti = Assenti()
+    for _, corpo in (componi_riepilogo(r), componi_conferma_mittente(r)):
+        assert "non presenti nell'inventario" not in corpo

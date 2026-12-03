@@ -33,6 +33,7 @@ import ai_service
 import allegati
 import coda_import
 import email_monitor
+import inventario_assenti
 from conferma_automatica import anomalie_bloccanti, conferma, solo_matricole_mancanti
 from import_esecuzione import Esecutore, ImportNonEseguibile
 from models import (execute, log_attivita, nome_file_unico, query_all, query_one,
@@ -666,11 +667,52 @@ def _elabora_allegati(msg, ctx):
                 voci.append(VoceFile(fr.allegato.filename, 'fallito',
                                      tipo=fr.riconoscimento.tipo,
                                      nota="errore imprevisto durante l'import"))
+        segnala_assenti(voci, ctx.db_path)
     finally:
         # importa_file cancella la propria cartella; qui quelle dei file
         # non arrivati all'import (coda piena, eccezione).
         _pulisci(riconosciuti)
     return voci, esito
+
+
+_ESITI_CON_ASSENTI = ('importato', 'da_confermare')
+
+
+def segnala_assenti(voci, db_path):
+    """Apparecchi non presenti negli inventari del messaggio (3.0.3).
+
+    Una segnalazione per divisione, calcolata sull'unione dei suoi inventari
+    (un inventario spezzato in due file non da' falsi "non trovati") e messa
+    sulla prima voce del gruppo. Solo una segnalazione: nessuna scheda cambia.
+    Un errore qui non deve fermare il riepilogo.
+    """
+    try:
+        gruppi = {}
+        for v in voci:
+            if (v.tipo != 'inventario' or v.import_id is None
+                    or v.esito not in _ESITI_CON_ASSENTI):
+                continue
+            # Solo inventari analizzati: un import fermo prima dell'analisi
+            # (IA della struttura non utilizzabile) non ha righe, e farebbe
+            # risultare assente l'intera divisione.
+            rec = query_one("SELECT divisione_id FROM import_history "
+                            "WHERE id = ? AND stato = 'completed'", (v.import_id,))
+            if rec and rec['divisione_id'] is not None:
+                gruppi.setdefault(rec['divisione_id'], []).append(v)
+        if not gruppi:
+            return
+        conn = sqlite3.connect(db_path, timeout=10)
+        try:
+            for divisione_id, gruppo in gruppi.items():
+                assenti = inventario_assenti.calcola(
+                    conn, divisione_id, [v.import_id for v in gruppo])
+                if assenti is not None and not assenti.vuota:
+                    gruppo[0].assenti = assenti
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.error("Segnalazione degli apparecchi assenti non riuscita: %s",
+                     type(e).__name__)
 
 
 # ---------------------------------------------------------------------------
