@@ -184,7 +184,8 @@ def test_schema_sql_e_schema_ia_coincidono():
         conn.executescript(f.read())
     da_file = _oggetti_uso(conn)
     assert 'uso_ia_principale' in da_file
-    assert conn.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION_CORRENTE
+    # schema.sql non dichiara piu' la versione: la alza apply_schema_updates()
+    assert conn.execute('PRAGMA user_version').fetchone()[0] == 0
     conn.execute('DROP TABLE uso_ia_principale')
     schema_ia.crea_tabelle_ia(conn)
     assert _oggetti_uso(conn) == da_file

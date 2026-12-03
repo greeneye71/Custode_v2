@@ -111,6 +111,27 @@ def test_migrate_porta_a_310(tmp_path):
     conn.close()
 
 
+def test_init_db_non_dichiara_310_senza_le_colonne(tmp_path, app):
+    """init_db() gira prima delle migrazioni: su un 3.0.x non deve alzare la versione."""
+    import models
+    percorso = tmp_path / 'v303.sqlite'
+    conn = _schema_3_0_3(percorso)
+    conn.close()
+    with app.app_context():
+        c = sqlite3.connect(str(percorso))
+        c.row_factory = sqlite3.Row
+        from unittest import mock
+        with mock.patch.object(models, 'get_db', return_value=c):
+            models.init_db()
+        assert c.execute('PRAGMA user_version').fetchone()[0] == 300
+        assert not colonne_telegram_presenti(c)
+        c.close()
+
+
+def test_installazione_nuova_arriva_a_310_dopo_create_app(conn):
+    assert conn.execute('PRAGMA user_version').fetchone()[0] == 310
+
+
 def test_crea_colonne_telegram_idempotente(tmp_path):
     conn = _schema_3_0_3(tmp_path / 'x.sqlite')
     crea_colonne_telegram(conn)

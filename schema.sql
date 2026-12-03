@@ -739,7 +739,5 @@ CREATE TABLE IF NOT EXISTS uso_ia_principale (
 
 CREATE INDEX IF NOT EXISTS idx_uso_ia_principale_struttura ON uso_ia_principale(struttura_id, creato_il);
 
--- ============================================
--- VERSIONE SCHEMA
--- ============================================
-PRAGMA user_version = 310;
+-- La versione dello schema (PRAGMA user_version) non si dichiara qui: la alza
+-- models.apply_schema_updates() solo quando colonne e tabelle esistono davvero.
