@@ -237,3 +237,36 @@ def test_riepilogo_singolare_per_un_riferimento(client, scenario):
                     data={'chiave': [_chiave_di(scenario, 'manca1.jpg')]})
     assert 'questo riferimento'.encode() in r.data
     assert b'1 riferimenti' not in r.data
+
+
+
+# --- riga "Bot Telegram" -----------------------------------------------------------
+
+TOKEN_BOT_FINTO = '123456789:' + 'A' * 35
+
+
+def _pagina_con_bot(client, scenario, monkeypatch, valore):
+    import telegram_bot
+    monkeypatch.setattr(telegram_bot, 'stato', lambda: valore)
+    entra(client, 'super@x.it')
+    return client.get('/admin/stato-sistema').get_data(as_text=True)
+
+
+def test_riga_bot_attivo(client, scenario, monkeypatch):
+    html = _pagina_con_bot(client, scenario, monkeypatch,
+                           {'stato': 'attivo', 'username': 'custode_bot', 'errore': None})
+    assert 'Bot Telegram' in html and 'attivo come @custode_bot' in html
+
+
+def test_riga_bot_non_configurato(client, scenario, monkeypatch):
+    html = _pagina_con_bot(client, scenario, monkeypatch,
+                           {'stato': 'non_configurato', 'username': None, 'errore': None})
+    assert 'Bot Telegram' in html and 'non configurato' in html
+
+
+def test_riga_bot_errore_escapata(client, scenario, monkeypatch):
+    html = _pagina_con_bot(client, scenario, monkeypatch,
+                           {'stato': 'errore', 'username': None, 'errore': '<b>guasto</b>'})
+    assert 'errore: &lt;b&gt;guasto&lt;/b&gt;' in html
+    assert '<b>guasto</b>' not in html
+    assert TOKEN_BOT_FINTO not in html

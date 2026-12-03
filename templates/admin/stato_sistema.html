@@ -49,6 +49,19 @@
 </div>
 
 <div class="card mb-4">
+    <div class="card-header">Bot Telegram</div>
+    <div class="card-body">
+        {% if telegram.stato == 'attivo' %}
+        <span class="badge bg-success">Attivo</span> attivo come @{{ telegram.username }}
+        {% elif telegram.stato == 'errore' %}
+        <span class="badge bg-danger">Errore</span> errore: {{ telegram.errore }}
+        {% else %}
+        <span class="badge bg-secondary">Spento</span> non configurato
+        {% endif %}
+    </div>
+</div>
+
+<div class="card mb-4">
     <div class="card-header">Riferimenti ad allegati mancanti</div>
     <div class="card-body">
         {% if maiuscole %}

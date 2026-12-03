@@ -254,6 +254,20 @@ def controllo_sessioni_scadute(conn, config, fotografia):
     return None
 
 
+def controllo_telegram(conn, config, fotografia):
+    """Bot Telegram: solo se il token e' configurato, getMe deve rispondere."""
+    import telegram_api
+    token = telegram_api.token_da_ambiente()
+    if not token:
+        return None
+    try:
+        telegram_api.TelegramAPI(token, timeout=10).get_me()
+    except telegram_api.ErroreTelegram as e:
+        return Esito('avviso', 'Bot Telegram non raggiungibile', e.messaggio,
+                     'sudo bash deploy/podman/configura.sh telegram')
+    return None
+
+
 CONTROLLI = (
     controllo_integrita,
     controllo_chiavi_esterne,
@@ -270,6 +284,7 @@ CONTROLLI = (
     controllo_chiavi_ai,
     controllo_posta,
     controllo_sessioni_scadute,
+    controllo_telegram,
 )
 
 

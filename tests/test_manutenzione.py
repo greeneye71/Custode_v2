@@ -757,3 +757,50 @@ def test_config_json_vecchio_viene_riallineato(tmp_path, monkeypatch):
     assert vivo['version'] == modulo_app.APP_VERSION
     assert list(tmp_path.glob('config.json.bak_*'))
     assert (tmp_path / 'data' / '.version_notice').exists()
+
+
+
+# --- diagnosi: bot Telegram ----------------------------------------------------------
+
+import telegram_api  # noqa: E402
+
+_TOKEN_BOT = '123456789:' + 'A' * 35
+
+
+def _esplode(*a, **k):
+    raise AssertionError('nessuna chiamata di rete senza la variabile')
+
+
+def test_diagnosi_telegram_senza_variabile(monkeypatch):
+    monkeypatch.delenv('MEDINVENTORY_TELEGRAM_TOKEN', raising=False)
+    monkeypatch.setattr(telegram_api, 'TelegramAPI', _esplode)
+    assert diagnosi.controllo_telegram(None, {}, {}) is None
+
+
+def test_diagnosi_telegram_get_me_riuscito(monkeypatch):
+    monkeypatch.setenv('MEDINVENTORY_TELEGRAM_TOKEN', _TOKEN_BOT)
+
+    class Finta:
+        def __init__(self, token, timeout=None):
+            pass
+
+        def get_me(self):
+            return {'username': 'x_bot'}
+    monkeypatch.setattr(telegram_api, 'TelegramAPI', Finta)
+    assert diagnosi.controllo_telegram(None, {}, {}) is None
+
+
+def test_diagnosi_telegram_avviso_se_get_me_fallisce(monkeypatch):
+    monkeypatch.setenv('MEDINVENTORY_TELEGRAM_TOKEN', _TOKEN_BOT)
+
+    class Finta:
+        def __init__(self, token, timeout=None):
+            pass
+
+        def get_me(self):
+            raise telegram_api.ErroreTelegram('Telegram non risponde.')
+    monkeypatch.setattr(telegram_api, 'TelegramAPI', Finta)
+    esito = diagnosi.controllo_telegram(None, {}, {})
+    assert esito.gravita == 'avviso' and esito.titolo == 'Bot Telegram non raggiungibile'
+    assert _TOKEN_BOT not in esito.dettaglio
+    assert esito.rimedio == 'sudo bash deploy/podman/configura.sh telegram'

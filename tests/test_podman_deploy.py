@@ -433,7 +433,8 @@ def test_configura_e_bash_valido():
 def test_configura_offre_ogni_comando():
     testo = _leggi(CONFIGURA)
     for comando in ("installa", "token", "certificato", "stato", "aggiorna",
-                    "disinstalla", "nuovo", "importa", "avvia", "tunnel-off"):
+                    "disinstalla", "nuovo", "importa", "avvia", "tunnel-off",
+                    "telegram", "telegram-off"):
         assert f"{comando})" in testo, comando
 
 
@@ -700,3 +701,65 @@ def test_importa_toglie_la_config_vecchia_prima_di_copiare():
     pulizia = sh.index("rm -f /stato/config.json /stato/config.local.json")
     copia = sh.index('cp -R --preserve=mode,ownership,timestamps "/sorgente/$voce" /stato/')
     assert pulizia < copia
+
+
+
+# --- bot Telegram -------------------------------------------------------------------
+
+TOKEN_BOT = "123456789:" + "A" * 35
+
+
+def test_web_container_non_nomina_il_segreto_telegram():
+    assert "custode-telegram-token" not in _leggi(PODMAN + "custode-web.container")
+
+
+def test_dropin_telegram_solo_il_segreto():
+    assert _righe(PODMAN + "custode-web-telegram.conf") == [
+        "[Container]",
+        "Secret=custode-telegram-token,type=env,target=MEDINVENTORY_TELEGRAM_TOKEN"]
+
+
+def test_configura_non_espone_mai_il_token_del_bot():
+    testo = _leggi(CONFIGURA)
+    consegna = ("printf '%s' \"$chiave_bot\" | as_custode podman secret create "
+                "--replace custode-telegram-token -")
+    assert consegna in testo
+    assert "MEDINVENTORY_TELEGRAM_TOKEN=" not in testo
+    for riga in testo.splitlines():
+        r = riga.strip()
+        if "$chiave_bot" in r or "${chiave_bot" in r:
+            assert r.startswith(consegna) or r.startswith('if ! chiave_bot=$(normalizza_token_bot'), r
+        if "$testo_bot" in r:
+            assert r == 'if ! chiave_bot=$(normalizza_token_bot "$testo_bot"); then', r
+    assert "read -rs testo_bot" in testo
+
+
+def test_dropin_solo_con_il_segreto():
+    corpo = _corpo(_leggi(CONFIGURA), "installa_telegram_dropin")
+    assert "podman secret exists custode-telegram-token" in corpo
+    assert "custode-web.container.d/telegram.conf" in corpo
+    assert "installa_telegram_dropin" in _corpo(_leggi(CONFIGURA), "installa_unita")
+
+
+def test_telegram_off_toglie_dropin_e_segreto():
+    corpo = _corpo(_leggi(CONFIGURA), "cmd_telegram_off")
+    assert "custode-web.container.d/telegram.conf" in corpo
+    assert "podman secret rm custode-telegram-token" in corpo
+    assert "daemon-reload" in corpo and "custode-web.service" in corpo
+    assert "podman secret rm custode-telegram-token" in _corpo(
+        _leggi(CONFIGURA), "cmd_disinstalla")
+
+
+@pytest.mark.skipif(BASH is None, reason="bash non disponibile")
+@pytest.mark.parametrize("incollato", [
+    TOKEN_BOT, "token del bot: " + TOKEN_BOT, "  " + TOKEN_BOT + "  "])
+def test_normalizza_token_bot_estrae(incollato):
+    esito = _bash(CONFIGURA, 'normalizza_token_bot "$1"', incollato)
+    assert esito.returncode == 0 and esito.stdout.strip() == TOKEN_BOT
+
+
+@pytest.mark.skipif(BASH is None, reason="bash non disponibile")
+@pytest.mark.parametrize("incollato", ["", "abc", "123:corto", "123456789:" + "A" * 35 + ";rm"])
+def test_normalizza_token_bot_rifiuta(incollato):
+    esito = _bash(CONFIGURA, 'normalizza_token_bot "$1"', incollato)
+    assert esito.returncode == 1 and esito.stdout == ""

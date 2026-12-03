@@ -13,6 +13,8 @@
 #   stato        stato di unità, container, segreto, certificato, porta LAN
 #   aggiorna     ricostruisce l'immagine e riallinea le unità
 #   tunnel-off   spegne il tunnel
+#   telegram     token del bot Telegram, nel segreto di Podman
+#   telegram-off spegne il bot Telegram (toglie drop-in e segreto)
 #   disinstalla  rimuove le unità (i dati restano)
 #
 # Con --solo-funzioni come primo argomento definisce le funzioni e termina:
@@ -144,6 +146,18 @@ installa_tunnel_quadlet() {
     return 1
 }
 
+installa_telegram_dropin() {
+    # Il segreto in custode-web.container.d (non nel .container): Podman rifiuta
+    # di avviare un container il cui segreto non esiste, quindi il drop-in c'è
+    # solo quando c'è il segreto.
+    if as_custode podman secret exists custode-telegram-token; then
+        crea_dir_utente "$(quadlet_dir)/custode-web.container.d"
+        copia_come_custode "$SCRIPT_DIR/custode-web-telegram.conf" "$(quadlet_dir)/custode-web.container.d/telegram.conf"
+        return 0
+    fi
+    return 1
+}
+
 pod_attivo() {
     user_systemctl is-active --quiet "$POD_SERVICE"
 }
@@ -221,6 +235,7 @@ installa_unita() {
     done
     installa_tunnel_quadlet || echo "Tunnel non configurato: usa 'token'."
     installa_lan_quadlet || echo "Certificato LAN assente: usa 'certificato'."
+    installa_telegram_dropin || echo "Bot Telegram non configurato: usa 'telegram'."
     install -m 0755 "$SCRIPT_DIR/custode" /usr/local/bin/custode
     user_systemctl daemon-reload
     ok "Quadlet, unità di diagnosi e wrapper /usr/local/bin/custode installati"
@@ -258,6 +273,19 @@ normalizza_token() {
     local parola
     for parola in $raw; do last=$parola; done
     if [[ "$last" =~ ^[A-Za-z0-9+/=_-]{40,}$ ]]; then
+        printf '%s\n' "$last"
+        return 0
+    fi
+    return 1
+}
+
+normalizza_token_bot() {
+    # Dal testo incollato tiene l'ultima parola; deve avere la forma del token di
+    # BotFather (<id>:<chiave>), altrimenti esce con 1 senza stampare nulla.
+    local raw=$1 last=""
+    local parola
+    for parola in $raw; do last=$parola; done
+    if [[ "$last" =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{30,}$ ]]; then
         printf '%s\n' "$last"
         return 0
     fi
@@ -463,6 +491,46 @@ cmd_tunnel_off() {
     ok "tunnel spento e unità rimossa"
     echo "Il segreto custode-tunnel-token resta: per sostituirlo usa 'configura.sh token',"
     echo "per rimuoverlo 'configura.sh disinstalla'."
+}
+
+# --- bot Telegram -----------------------------------------------------------------
+
+cmd_telegram() {
+    local testo_bot chiave_bot
+    richiedi_utente || return 1
+    echo "Incolla il token del bot (lo dà BotFather) e premi Invio."
+    echo "Non verrà mostrato."
+    read -rs testo_bot
+    echo
+    if ! chiave_bot=$(normalizza_token_bot "$testo_bot"); then
+        unset testo_bot
+        err "non sembra un token di bot Telegram: attesa la forma 123456789:AAAA..."
+        return 1
+    fi
+    unset testo_bot
+    printf '%s' "$chiave_bot" | as_custode podman secret create --replace custode-telegram-token - >/dev/null
+    unset chiave_bot
+    ok "token salvato nel segreto custode-telegram-token"
+    installa_telegram_dropin
+    user_systemctl daemon-reload
+    if pod_attivo; then
+        user_systemctl restart custode-web.service
+        ok "custode-web riavviato: il bot parte con il nuovo token"
+    else
+        echo "Il bot partirà con il pod: configura.sh avvia"
+    fi
+}
+
+cmd_telegram_off() {
+    richiedi_utente || return 1
+    rm -f "$(quadlet_dir)/custode-web.container.d/telegram.conf"
+    as_custode podman secret rm custode-telegram-token 2>/dev/null || true
+    user_systemctl daemon-reload
+    ok "bot Telegram spento: drop-in e segreto rimossi"
+    if pod_attivo; then
+        user_systemctl restart custode-web.service
+        ok "custode-web riavviato"
+    fi
 }
 
 # --- certificato LAN --------------------------------------------------------------
@@ -683,6 +751,7 @@ cmd_stato() {
         "$(loginctl show-user "$APP_USER" --property=Linger --value 2>/dev/null || echo no)"
     printf 'Tunnel configurato (segreto): %s\n' "$(si_no as_custode podman secret exists custode-tunnel-token)"
     crt="$(lan_dir)/certs/custode.crt"
+    printf 'Bot Telegram configurato (segreto): %s\n' "$(si_no as_custode podman secret exists custode-telegram-token)"
     printf 'Certificato LAN: %s\n' "$(si_no test -f "$crt")"
     if [ -f "$crt" ]; then
         echo "  scadenza: $(openssl x509 -noout -enddate -in "$crt" | cut -d= -f2)"
@@ -712,6 +781,7 @@ cmd_disinstalla() {
     for f in $USER_UNITS; do
         rm -f "$(unit_dir)/$f"
     done
+    rm -f "$(quadlet_dir)/custode-web.container.d/telegram.conf"
     user_systemctl daemon-reload || true
     loginctl disable-linger "$APP_USER"
     rm -f /usr/local/bin/custode
@@ -724,6 +794,7 @@ La CA in $CA_DIR non viene toccata.
 Per cancellare anche i dati (irreversibile), un comando per riga:
   sudo runuser -u $APP_USER -- env XDG_RUNTIME_DIR=/run/user/\$(id -u $APP_USER) podman volume rm $VOLUME_STATO
   sudo runuser -u $APP_USER -- env XDG_RUNTIME_DIR=/run/user/\$(id -u $APP_USER) podman secret rm custode-tunnel-token
+  sudo runuser -u $APP_USER -- env XDG_RUNTIME_DIR=/run/user/\$(id -u $APP_USER) podman secret rm custode-telegram-token
   sudo rm -rf $BACKUP_DIR
   sudo rm -rf $(lan_dir)
   sudo userdel -r $APP_USER
@@ -748,10 +819,12 @@ esegui() {
         stato)       cmd_stato ;;
         aggiorna)    cmd_aggiorna ;;
         tunnel-off)  cmd_tunnel_off ;;
+        telegram)    cmd_telegram ;;
+        telegram-off) cmd_telegram_off ;;
         disinstalla) cmd_disinstalla ;;
         *)
             err "comando sconosciuto: '$comando'"
-            echo "Comandi: installa nuovo importa token certificato avvia stato aggiorna tunnel-off disinstalla"
+            echo "Comandi: installa nuovo importa token certificato avvia stato aggiorna tunnel-off telegram telegram-off disinstalla"
             return 2
             ;;
     esac
@@ -791,6 +864,8 @@ Prima installazione e migrazione
   8) Importa da un'installazione esistente
   9) Avvia
  10) Spegni il tunnel
+ 11) Bot Telegram: token
+ 12) Bot Telegram: spegni
   0) Esci
 MENU
         printf 'Scelta: '
@@ -806,6 +881,8 @@ MENU
             8) dal_menu importa ;;
             9) dal_menu avvia ;;
             10) dal_menu tunnel-off ;;
+            11) dal_menu telegram ;;
+            12) dal_menu telegram-off ;;
             0) return 0 ;;
             *) echo "Scelta non valida." ;;
         esac

@@ -1617,6 +1617,7 @@ def _motivo_rifiuto_attuale(mancanti):
 def stato_sistema():
     """Ultima diagnosi e riferimenti ad allegati mancanti (sola lettura)."""
     import stato_sistema as ss
+    import telegram_bot
     from allegati_mancanti import trova_mancanti, rimovibili
     ultima = ss.leggi_stato(
         ss.percorso_stato(current_app.config['DATABASE_PATH'])).get('ultima')
@@ -1631,7 +1632,7 @@ def stato_sistema():
     motivo = _motivo_rifiuto_attuale(tutti) if mancanti else None
     return render_template('admin/stato_sistema.html', ultima=ultima,
                            mancanti=mancanti, maiuscole=maiuscole, motivo=motivo,
-                           effetti=EFFETTI_TESTO)
+                           effetti=EFFETTI_TESTO, telegram=telegram_bot.stato())
 
 
 @admin_bp.route('/stato-sistema/esegui', methods=['POST'])
