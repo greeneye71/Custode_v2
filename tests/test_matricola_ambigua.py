@@ -197,3 +197,52 @@ def test_inventario_col_modello_riconosce_il_duplicato(omonimi, ordine):
                                 struttura_id=omonimi['struttura'])
     assert esiti[0]['match_type'] == 'esatto'
     assert esiti[0]['match_id'] == ids['SV300']
+
+
+# 3.0.1: una matricola nuova e' un apparecchio nuovo. Abbinarla per marca e
+# modello (o descrizione) a una scheda con un'altra matricola faceva sparire
+# l'apparecchio dall'import e riscriveva la scheda esistente.
+
+def test_inventario_matricola_nuova_stesso_modello_e_nuovo(omonimi):
+    from ai_service import find_duplicates
+    with omonimi['app'].app_context():
+        omonimi['crea']('MINDRAY', 'SV300')
+        items = [{'matricola': f'NUOVA-{n}', 'marca': 'MINDRAY', 'modello': 'SV300',
+                  'descrizione': 'Ventilatore'} for n in range(3)]
+        esiti = find_duplicates(items, omonimi['divisione'],
+                                struttura_id=omonimi['struttura'])
+    assert [e['match_type'] for e in esiti] == ['nuovo'] * 3
+    assert all(e['match_id'] is None for e in esiti)
+
+
+def test_inventario_senza_matricola_non_abbina_un_dismesso(omonimi):
+    from ai_service import find_duplicates
+    from models import execute
+    with omonimi['app'].app_context():
+        app_id = omonimi['crea']('MINDRAY', 'SV300')
+        execute("UPDATE apparecchi SET stato = 'dismesso' WHERE id = ?", (app_id,))
+        items = [{'matricola': '', 'marca': 'MINDRAY', 'modello': 'SV300'}]
+        esiti = find_duplicates(items, omonimi['divisione'],
+                                struttura_id=omonimi['struttura'])
+    assert esiti[0]['match_id'] is None
+
+
+def test_inventario_senza_matricola_abbina_per_marca_e_modello(omonimi):
+    from ai_service import find_duplicates
+    with omonimi['app'].app_context():
+        app_id = omonimi['crea']('MINDRAY', 'SV300')
+        items = [{'matricola': '', 'marca': 'mindray', 'modello': 'sv300'}]
+        esiti = find_duplicates(items, omonimi['divisione'],
+                                struttura_id=omonimi['struttura'])
+    assert esiti[0]['match_id'] == app_id
+    assert esiti[0]['match_confidence'] < 1.0
+
+
+def test_inventario_senza_struttura_non_abbina(omonimi):
+    """Senza perimetro nessun abbinamento, come in import_bp._match_apparecchi."""
+    from ai_service import find_duplicates
+    with omonimi['app'].app_context():
+        omonimi['crea']('MINDRAY', 'SV300')
+        items = [{'matricola': 'SN-7788', 'marca': 'MINDRAY', 'modello': 'SV300'}]
+        esiti = find_duplicates(items, omonimi['divisione'], struttura_id=None)
+    assert esiti[0]['match_id'] is None

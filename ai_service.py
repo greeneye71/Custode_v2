@@ -1452,8 +1452,17 @@ def classify_document_type_from_pdf(filepath, cfg_ia, modello, *, uso=None):
 # ---------------------------------------------------------------------------
 
 def find_duplicates(items, divisione_id, struttura_id=None):
-    """Match extracted items against existing apparecchi in the database.
-    Filtra per struttura_id quando disponibile per garantire isolamento multi-tenant.
+    """Abbina le righe di un inventario agli apparecchi esistenti della struttura.
+
+    La matricola decide: se c'e', la riga e' quell'apparecchio (esatto o
+    ambiguo) oppure un apparecchio nuovo. Marca+modello e descrizione valgono
+    solo per le righe senza matricola: fino alla 3.0.0 una matricola nuova
+    finiva abbinata a una scheda dello stesso modello, l'apparecchio non
+    veniva creato e la scheda esistente veniva riscritta.
+
+    Senza struttura_id non si abbina nulla (come `import_bp._match_apparecchi`):
+    la matricola non e' unica fra strutture diverse. I dismessi non si
+    abbinano mai.
     """
     from models import query_one, query_all, scegli_apparecchio
 
@@ -1466,25 +1475,20 @@ def find_duplicates(items, divisione_id, struttura_id=None):
             'match_confidence': 0,
             'match_info': None,
         }
+        results.append(result)
+        if not struttura_id:
+            continue
 
-        matricola = item.get('matricola', '').strip()
-        descrizione = item.get('descrizione', '').strip() if item.get('descrizione') else ''
-
+        matricola = (item.get('matricola') or '').strip()
         if matricola:
             # UNIQUE e' su (struttura_id, modello, matricola): la matricola da
-            # sola puo' tornare piu' righe. Prenderne una a caso significava
-            # dichiarare "duplicato esatto" di un apparecchio che poteva non
-            # essere quello del documento.
-            if struttura_id:
-                candidati = query_all(
-                    "SELECT * FROM apparecchi WHERE matricola = ? AND struttura_id = ? AND stato != 'dismesso'",
-                    (matricola, struttura_id)
-                )
-            else:
-                candidati = query_all(
-                    "SELECT * FROM apparecchi WHERE matricola = ? AND stato != 'dismesso'",
-                    (matricola,)
-                )
+            # sola puo' tornare piu' righe, e scegliere a caso dichiarerebbe
+            # duplicato un apparecchio che puo' non essere quello del documento.
+            candidati = query_all(
+                "SELECT * FROM apparecchi WHERE matricola = ? AND struttura_id = ?"
+                " AND stato != 'dismesso'",
+                (matricola, struttura_id)
+            )
             existing, motivo = scegli_apparecchio(candidati,
                                                   modello=item.get('modello'),
                                                   marca=item.get('marca'))
@@ -1493,11 +1497,9 @@ def find_duplicates(items, divisione_id, struttura_id=None):
                 result['match_id'] = existing['id']
                 result['match_confidence'] = 1.0 if motivo == 'matricola' else 0.8
                 result['match_info'] = f"{existing['marca']} {existing['modello']}"
-                results.append(result)
-                continue
-            if motivo == 'ambiguo':
-                # Non e' ne' nuovo ne' abbinato: senza una scelta umana
-                # importarlo creerebbe un doppione della matricola.
+            elif motivo == 'ambiguo':
+                # Ne' nuovo ne' abbinato: senza una scelta umana importarlo
+                # creerebbe un doppione della matricola.
                 item['_match_ambiguo'] = [
                     {'id': c['id'], 'marca': c['marca'], 'modello': c['modello']}
                     for c in candidati
@@ -1505,51 +1507,32 @@ def find_duplicates(items, divisione_id, struttura_id=None):
                 result['match_type'] = 'ambiguo'
                 result['match_info'] = ', '.join(
                     f"{c['marca']} {c['modello']}" for c in candidati)
-                results.append(result)
-                continue
+            continue
 
+        existing, confidenza = None, 0
+        descrizione = (item.get('descrizione') or '').strip()
         if descrizione:
-            if struttura_id:
-                existing = query_one(
-                    "SELECT * FROM apparecchi WHERE descrizione = ? AND struttura_id = ? AND stato != 'dismesso'",
-                    (descrizione, struttura_id)
-                )
-            else:
-                existing = query_one(
-                    "SELECT * FROM apparecchi WHERE descrizione = ? AND stato != 'dismesso'",
-                    (descrizione,)
-                )
-            if existing:
-                result['match_type'] = 'fuzzy'
-                result['match_id'] = existing['id']
-                result['match_confidence'] = 0.5
-                result['match_info'] = f"{existing['marca']} {existing['modello']}"
-                results.append(result)
-                continue
-
-        marca = item.get('marca', '').strip()
-        modello = item.get('modello', '').strip()
-        if marca and modello:
-            if struttura_id:
-                existing = query_one(
-                    """SELECT * FROM apparecchi
-                       WHERE LOWER(marca) = LOWER(?) AND LOWER(modello) = LOWER(?)
-                       AND divisione_id = ? AND struttura_id = ?""",
-                    (marca, modello, divisione_id, struttura_id)
-                )
-            else:
-                existing = query_one(
-                    """SELECT * FROM apparecchi
-                       WHERE LOWER(marca) = LOWER(?) AND LOWER(modello) = LOWER(?)
-                       AND divisione_id = ?""",
-                    (marca, modello, divisione_id)
-                )
-            if existing:
-                result['match_type'] = 'fuzzy'
-                result['match_id'] = existing['id']
-                result['match_confidence'] = 0.7
-                result['match_info'] = f"{existing['marca']} {existing['modello']} ({existing['matricola']})"
-
-        results.append(result)
+            existing = query_one(
+                "SELECT * FROM apparecchi WHERE descrizione = ? AND struttura_id = ?"
+                " AND stato != 'dismesso'",
+                (descrizione, struttura_id)
+            )
+            confidenza = 0.5
+        marca = (item.get('marca') or '').strip()
+        modello = (item.get('modello') or '').strip()
+        if not existing and marca and modello:
+            existing = query_one(
+                """SELECT * FROM apparecchi
+                   WHERE LOWER(marca) = LOWER(?) AND LOWER(modello) = LOWER(?)
+                   AND divisione_id = ? AND struttura_id = ? AND stato != 'dismesso'""",
+                (marca, modello, divisione_id, struttura_id)
+            )
+            confidenza = 0.7
+        if existing:
+            result['match_type'] = 'fuzzy'
+            result['match_id'] = existing['id']
+            result['match_confidence'] = confidenza
+            result['match_info'] = (f"{existing['marca']} {existing['modello']}"
+                                    f" ({existing['matricola']})")
 
     return results
