@@ -155,6 +155,13 @@ installa_telegram_dropin() {
         copia_come_custode "$SCRIPT_DIR/custode-web-telegram.conf" "$(quadlet_dir)/custode-web.container.d/telegram.conf"
         return 0
     fi
+    # Senza segreto un drop-in rimasto impedirebbe l'avvio di custode-web.
+    local dropin
+    dropin="$(quadlet_dir)/custode-web.container.d/telegram.conf"
+    if [ -e "$dropin" ]; then
+        rm -f "$dropin"
+        user_systemctl daemon-reload
+    fi
     return 1
 }
 
@@ -522,15 +529,18 @@ cmd_telegram() {
 }
 
 cmd_telegram_off() {
+    # Ordine: drop-in via, ricarica, riavvio di custode-web (non usa più il
+    # segreto), solo allora il segreto. Nessun errore ingoiato.
     richiedi_utente || return 1
     rm -f "$(quadlet_dir)/custode-web.container.d/telegram.conf"
-    as_custode podman secret rm custode-telegram-token 2>/dev/null || true
     user_systemctl daemon-reload
-    ok "bot Telegram spento: drop-in e segreto rimossi"
     if pod_attivo; then
         user_systemctl restart custode-web.service
-        ok "custode-web riavviato"
     fi
+    if as_custode podman secret exists custode-telegram-token; then
+        as_custode podman secret rm custode-telegram-token
+    fi
+    ok "bot Telegram spento: drop-in e segreto rimossi"
 }
 
 # --- certificato LAN --------------------------------------------------------------

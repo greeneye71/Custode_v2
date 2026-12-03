@@ -9,6 +9,7 @@ import pytest
 RADICE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RADICE)
 
+import telegram_api
 from manutenzione_lib import stato, tui
 from manutenzione_lib import utenti as mutenti
 
@@ -759,10 +760,7 @@ def test_config_json_vecchio_viene_riallineato(tmp_path, monkeypatch):
     assert (tmp_path / 'data' / '.version_notice').exists()
 
 
-
 # --- diagnosi: bot Telegram ----------------------------------------------------------
-
-import telegram_api  # noqa: E402
 
 _TOKEN_BOT = '123456789:' + 'A' * 35
 
@@ -798,7 +796,7 @@ def test_diagnosi_telegram_avviso_se_get_me_fallisce(monkeypatch):
             pass
 
         def get_me(self):
-            raise telegram_api.ErroreTelegram('Telegram non risponde.')
+            raise telegram_api.ErroreTelegram(f'Telegram non risponde ({_TOKEN_BOT}).')
     monkeypatch.setattr(telegram_api, 'TelegramAPI', Finta)
     esito = diagnosi.controllo_telegram(None, {}, {})
     assert esito.gravita == 'avviso' and esito.titolo == 'Bot Telegram non raggiungibile'

@@ -263,7 +263,8 @@ def controllo_telegram(conn, config, fotografia):
     try:
         telegram_api.TelegramAPI(token, timeout=10).get_me()
     except telegram_api.ErroreTelegram as e:
-        return Esito('avviso', 'Bot Telegram non raggiungibile', e.messaggio,
+        return Esito('avviso', 'Bot Telegram non raggiungibile',
+                     e.messaggio.replace(token, '***'),
                      'sudo bash deploy/podman/configura.sh telegram')
     return None
 

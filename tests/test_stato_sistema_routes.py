@@ -239,7 +239,6 @@ def test_riepilogo_singolare_per_un_riferimento(client, scenario):
     assert b'1 riferimenti' not in r.data
 
 
-
 # --- riga "Bot Telegram" -----------------------------------------------------------
 
 TOKEN_BOT_FINTO = '123456789:' + 'A' * 35
@@ -264,9 +263,18 @@ def test_riga_bot_non_configurato(client, scenario, monkeypatch):
     assert 'Bot Telegram' in html and 'non configurato' in html
 
 
-def test_riga_bot_errore_escapata(client, scenario, monkeypatch):
+def test_riga_bot_in_avvio(client, scenario, monkeypatch):
     html = _pagina_con_bot(client, scenario, monkeypatch,
-                           {'stato': 'errore', 'username': None, 'errore': '<b>guasto</b>'})
+                           {'stato': 'avvio', 'username': None, 'errore': None})
+    assert 'In avvio' in html and 'non configurato' not in html
+
+
+def test_riga_bot_errore_escapata(client, scenario, monkeypatch):
+    monkeypatch.setenv('MEDINVENTORY_TELEGRAM_TOKEN', TOKEN_BOT_FINTO)
+    html = _pagina_con_bot(
+        client, scenario, monkeypatch,
+        {'stato': 'errore', 'username': None,
+         'errore': f'<b>guasto</b> {TOKEN_BOT_FINTO}'})
     assert 'errore: &lt;b&gt;guasto&lt;/b&gt;' in html
     assert '<b>guasto</b>' not in html
     assert TOKEN_BOT_FINTO not in html

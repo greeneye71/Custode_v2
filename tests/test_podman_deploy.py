@@ -703,7 +703,6 @@ def test_importa_toglie_la_config_vecchia_prima_di_copiare():
     assert pulizia < copia
 
 
-
 # --- bot Telegram -------------------------------------------------------------------
 
 TOKEN_BOT = "123456789:" + "A" * 35
@@ -741,11 +740,24 @@ def test_dropin_solo_con_il_segreto():
     assert "installa_telegram_dropin" in _corpo(_leggi(CONFIGURA), "installa_unita")
 
 
-def test_telegram_off_toglie_dropin_e_segreto():
+def test_telegram_off_ordine_e_guardie():
     corpo = _corpo(_leggi(CONFIGURA), "cmd_telegram_off")
-    assert "custode-web.container.d/telegram.conf" in corpo
-    assert "podman secret rm custode-telegram-token" in corpo
-    assert "daemon-reload" in corpo and "custode-web.service" in corpo
+    togli = corpo.index("rm -f ")
+    ricarica = corpo.index("daemon-reload")
+    riavvia = corpo.index("restart custode-web.service")
+    esiste = corpo.index("podman secret exists custode-telegram-token")
+    rimuovi = corpo.index("podman secret rm custode-telegram-token")
+    assert togli < ricarica < riavvia < esiste < rimuovi
+    assert "pod_attivo" in corpo[ricarica:riavvia]
+    assert "|| true" not in corpo and "2>/dev/null" not in corpo
+    assert corpo.rindex("ok ") > rimuovi
+
+
+def test_dropin_residuo_tolto_senza_segreto():
+    corpo = _corpo(_leggi(CONFIGURA), "installa_telegram_dropin")
+    dopo_if = corpo[corpo.index("fi\n"):]
+    assert "rm -f" in dopo_if and "daemon-reload" in dopo_if
+    assert "return 1" in dopo_if
     assert "podman secret rm custode-telegram-token" in _corpo(
         _leggi(CONFIGURA), "cmd_disinstalla")
 

@@ -53,6 +53,8 @@
     <div class="card-body">
         {% if telegram.stato == 'attivo' %}
         <span class="badge bg-success">Attivo</span> attivo come @{{ telegram.username }}
+        {% elif telegram.stato == 'avvio' %}
+        <span class="badge bg-info text-dark">In avvio</span> In avvio
         {% elif telegram.stato == 'errore' %}
         <span class="badge bg-danger">Errore</span> errore: {{ telegram.errore }}
         {% else %}
