@@ -821,6 +821,7 @@ MESSAGGIO_CODA_PIENA = "Analisi non avviata: troppe analisi in corso. Riprova."
 MESSAGGIO_ASSEGNATO = "Struttura assegnata: analisi da avviare."
 MESSAGGIO_AVVIO_FALLITO = "Analisi non avviata: errore all'avvio. Riprova."
 MESSAGGIO_SCEGLI_DIVISIONE = "Scegli la divisione dell'inventario prima di avviare l'analisi."
+MESSAGGIO_DIVISIONE_SCELTA = "Divisione scelta: analisi da avviare."
 
 
 def fermo_prima_dell_analisi(rec) -> bool:
@@ -1178,28 +1179,39 @@ def rianalizza(import_id: int, ctx: ContestoMessaggio) -> VoceFile:
     appena arrivato (`_decidi`): con struttura e divisione scelte e nessuna
     anomalia l'import si conferma da solo. IA della struttura non pronta =>
     voce 'da_confermare' con il motivo, record invariato. Solleva CodaPiena
-    (record ancora fermo) e SceltaNonValida (import non piu' fermo, o non
-    scelto da `ctx.mittente`).
+    (record ancora fermo) e SceltaNonValida: import non piu' fermo o non
+    scelto da `ctx.mittente`, oppure gli stessi controlli di `applica_scelta`
+    (mittente ammesso, perimetro, 24 ore, divisione attiva) non passano piu'.
     """
     rec = query_one("SELECT * FROM import_history WHERE id = ?", (import_id,))
-    if rec is None or rec['imported_by'] != ctx.mittente.id:
+    if rec is None or rec['imported_by'] != ctx.mittente.id or rec['struttura_id'] is None:
         raise _non_valida()
+    # Gli stessi controlli della scelta, riletti dal DB e non dal contesto: fra
+    # la scelta e questa analisi (coda piena, riavvio) il mittente puo' essere
+    # stato disattivato o tolto dalla struttura, o la divisione disattivata.
+    _, divisioni = _controlla_scelta(import_id, ctx.mittente.id, rec['struttura_id'], None)
     ric = Riconoscimento.da_json(rec['riconoscimento'])
-    if not ric.scelta_mittente or not fermo_prima_dell_analisi(rec):
+    if (not ric.scelta_mittente or not fermo_prima_dell_analisi(rec)
+            or (rec['divisione_id'] is not None
+                and rec['divisione_id'] not in {d for d, _ in divisioni})):
         raise _non_valida()
 
     filename, sid, did = rec['filename'], rec['struttura_id'], rec['divisione_id']
+
+    def ferma(nota):
+        nome_s, nome_d = _nomi(sid, did)
+        return VoceFile(filename, 'da_confermare', import_id=import_id,
+                        tipo=rec['tipo_import'], struttura_nome=nome_s, divisione_nome=nome_d,
+                        motivo=ric.motivo, nota=nota, hash_sha256=rec['hash_sha256'],
+                        scelta_mittente=True)
+
     cfg, motivo = _riserva_analisi(rec, ctx.app_config)
     if cfg is None:
         if motivo == MESSAGGIO_CODA_PIENA:
             raise CodaPiena(f"Nessuno slot di analisi libero per {filename}")
         if motivo is None:
             raise _non_valida()
-        nome_s, nome_d = _nomi(sid, did)
-        return VoceFile(filename, 'da_confermare', import_id=import_id,
-                        tipo=rec['tipo_import'], struttura_nome=nome_s, divisione_nome=nome_d,
-                        motivo=ric.motivo, nota=motivo, hash_sha256=rec['hash_sha256'],
-                        scelta_mittente=True)
+        return ferma(motivo)
 
     filepath = os.path.join(ctx.uploads_path, rec['filepath'])
     ext = rec['tipo_documento'] or allegati.estensione(filename)
@@ -1208,6 +1220,14 @@ def rianalizza(import_id: int, ctx: ContestoMessaggio) -> VoceFile:
         # e' gia' stato registrato quando il file e' arrivato.
         _esegui_analisi(import_id, filepath, os.path.basename(filepath), ext, filename,
                         sid, did, ctx, cfg, ai_service.UsoIA(), ric.tipo)
+    except Exception:
+        # L'analisi non e' partita (le sue eccezioni le gestisce
+        # _run_import_async): il record torna fermo, con il motivo, invece di
+        # restare 'processing' per sempre. Come avvia_analisi_email.
+        logger.exception("Nuova analisi dell'import %s non avviata", import_id)
+        execute("UPDATE import_history SET stato = 'pending', errori_dettaglio = ? "
+                "WHERE id = ? AND stato = 'processing'", (MESSAGGIO_AVVIO_FALLITO, import_id))
+        return ferma(MESSAGGIO_AVVIO_FALLITO)
     finally:
         coda_import.rilascia(sid)
 

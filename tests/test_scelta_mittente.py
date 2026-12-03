@@ -395,3 +395,64 @@ def test_avvio_rifiuta_ogni_inventario_senza_divisione(app, amb, ia, monkeypatch
     assert _avvia(app, iid) is True
     assert ia.analisi == ['inventario']
     assert _rec(app, iid)['stato'] == 'completed'
+
+
+# --- Correzioni del giro 1 --------------------------------------------------
+
+
+@pytest.mark.parametrize('cambio', [
+    "DELETE FROM tecnici_strutture WHERE tecnico_id = :tec AND struttura_id = :alfa",
+    "UPDATE utenti SET attivo = 0 WHERE id = :tec",
+    "UPDATE divisioni SET attiva = 0 WHERE id = :a1",
+], ids=['tolto_dalla_struttura', 'disattivato', 'divisione_disattivata'])
+def test_rianalisi_ricontrolla_il_mittente(app, amb, ia, cambio):
+    from import_email import SceltaNonValida, rianalizza
+    from models import execute
+    iid = _da_assegnare(app, amb, ia)
+    _applica(app, iid, amb['tec'], amb['alfa'], amb['a1'])
+    # Il contesto e' quello costruito prima del cambio (coda piena, riavvio).
+    ctx = contesto(app, TECNICO)
+    with app.app_context():
+        execute(cambio, amb)
+    prima = _rec(app, iid)
+    with app.app_context(), pytest.raises(SceltaNonValida):
+        rianalizza(iid, ctx)
+    assert _rec(app, iid) == prima
+    assert ia.analisi == [] and coda_import.stato() == (0, {})
+
+
+def test_rianalisi_che_non_parte_non_lascia_processing(app, amb, ia, monkeypatch):
+    import import_bp
+    from import_email import MESSAGGIO_AVVIO_FALLITO
+    iid = _da_assegnare(app, amb, ia)
+    _applica(app, iid, amb['tec'], amb['alfa'], amb['a1'])
+
+    def _esplode(*a, **k):
+        raise RuntimeError('fuori dal contesto applicativo')
+    originale = import_bp._run_import_async
+    monkeypatch.setattr(import_bp, '_run_import_async', _esplode)
+    voce = _rianalizza(app, iid)
+    assert voce.esito == 'da_confermare' and voce.nota == MESSAGGIO_AVVIO_FALLITO
+    assert voce.scelta_mittente and voce.hash_sha256 == hashlib.sha256(CSV).hexdigest()
+    rec = _rec(app, iid)
+    assert (rec['stato'], rec['errori_dettaglio']) == ('pending', MESSAGGIO_AVVIO_FALLITO)
+    assert coda_import.stato() == (0, {})
+
+    # Resta fermo: la nuova analisi si puo' ritentare.
+    monkeypatch.setattr(import_bp, '_run_import_async', originale)
+    assert _rianalizza(app, iid).esito == 'importato'
+
+
+def test_divisione_scelta_dal_web_toglie_la_nota_di_attesa(client, app, amb, ia):
+    from import_email import MESSAGGIO_DIVISIONE_SCELTA
+    from models import execute
+    from werkzeug.security import generate_password_hash
+    iid = _in_attesa_divisione(app, amb, ia)
+    with app.app_context():
+        execute("UPDATE utenti SET password_hash = ? WHERE id = ?",
+                (generate_password_hash('Passw0rd!'), amb['sa']))
+    client.post('/login', data={'email': 'sa@x.it', 'password': 'Passw0rd!'})
+    client.post(f'/import/{iid}/divisione', data={'divisione_id': amb['a1']})
+    rec = _rec(app, iid)
+    assert rec['divisione_id'] == amb['a1']
+    assert rec['errori_dettaglio'] == MESSAGGIO_DIVISIONE_SCELTA

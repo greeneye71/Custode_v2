@@ -1031,8 +1031,14 @@ def scegli_divisione(id):
     if not div or div['struttura_id'] != rec['struttura_id'] or not div['attiva']:
         flash('Divisione non valida per la struttura di questo import.', 'danger')
         return redirect(url_for('import.preview', id=id))
-    cur = execute("UPDATE import_history SET divisione_id = ? "
-                  "WHERE id = ? AND divisione_id IS NULL", (div['id'], id))
+    import import_email
+    # Le note "divisione mancante" non valgono piu': la divisione c'e'.
+    cur = execute("UPDATE import_history SET divisione_id = ?, errori_dettaglio = CASE "
+                  "WHEN errori_dettaglio IN (?, ?) THEN ? ELSE errori_dettaglio END "
+                  "WHERE id = ? AND divisione_id IS NULL",
+                  (div['id'], import_email.NOTA_ATTESA_DIVISIONE,
+                   import_email.MESSAGGIO_SCEGLI_DIVISIONE,
+                   import_email.MESSAGGIO_DIVISIONE_SCELTA, id))
     if cur.rowcount:
         log_attivita(g.user['id'], 'import_assegnato', 'import_history', id,
                      f"{rec['filename']}: divisione {div['nome']}",
