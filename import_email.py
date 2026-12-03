@@ -631,6 +631,130 @@ def _elabora_allegati(msg, ctx):
 
 
 # ---------------------------------------------------------------------------
+# Intervento umano: struttura assegnata, analisi avviata a mano
+# ---------------------------------------------------------------------------
+
+MESSAGGIO_CODA_PIENA = "Analisi non avviata: troppe analisi in corso. Riprova."
+
+
+class AssegnazioneRifiutata(ValueError):
+    """L'import non si puo' assegnare: il messaggio e' quello da mostrare."""
+
+
+def assegna_struttura(import_id: int, struttura_id: int, divisione_id: int | None,
+                      attore_id: int) -> None:
+    """Porta un import senza struttura nella struttura scelta dal superadmin.
+
+    Il file passa da `email_senza_struttura/` alla cartella import della
+    struttura; il record si aggiorna in una sola transazione. Il riconoscimento
+    salvato resta quello dell'IA: dopo un intervento umano l'import finisce
+    comunque in anteprima, mai in conferma automatica.
+    """
+    from models import transazione
+
+    rec = query_one("SELECT * FROM import_history WHERE id = ? AND struttura_id IS NULL",
+                    (import_id,))
+    if rec is None:
+        raise AssegnazioneRifiutata('Import non trovato o già assegnato.')
+    struttura = query_one("SELECT id, nome FROM strutture WHERE id = ? AND attiva = 1",
+                          (struttura_id,))
+    if struttura is None:
+        raise AssegnazioneRifiutata('Struttura non valida.')
+    divisione = None
+    if divisione_id is not None:
+        divisione = query_one(
+            "SELECT id, nome FROM divisioni WHERE id = ? AND struttura_id = ? AND attiva = 1",
+            (divisione_id, struttura_id))
+        if divisione is None:
+            raise AssegnazioneRifiutata('Divisione non valida per la struttura scelta.')
+
+    uploads = os.path.realpath(current_app.config['UPLOADS_PATH'])
+    origine_dir = os.path.join(uploads, CARTELLA_SENZA_STRUTTURA)
+    origine = os.path.realpath(os.path.join(uploads, rec['filepath'] or ''))
+    if os.path.dirname(origine) != origine_dir or not os.path.isfile(origine):
+        raise AssegnazioneRifiutata("File dell'import non trovato.")
+
+    cartella, prefisso = upload_subdir('import', struttura_id)
+    nome = os.path.basename(origine)
+    destinazione = os.path.join(cartella, nome)
+    shutil.copyfile(origine, destinazione)
+    try:
+        with transazione():
+            cur = execute(
+                "UPDATE import_history SET struttura_id = ?, divisione_id = ?, filepath = ? "
+                "WHERE id = ? AND struttura_id IS NULL",
+                (struttura_id, divisione_id, f'{prefisso}/{nome}', import_id))
+            if cur.rowcount != 1:
+                raise AssegnazioneRifiutata('Import non trovato o già assegnato.')
+            destino = struttura['nome'] + (f"/{divisione['nome']}" if divisione else '')
+            log_attivita(attore_id, 'import_assegnato', 'import_history', import_id,
+                         f"{rec['filename']} assegnato a {destino}",
+                         struttura_id=struttura_id)
+    except Exception:
+        if os.path.exists(destinazione):
+            os.remove(destinazione)
+        raise
+    try:
+        os.remove(origine)
+    except OSError:
+        logger.warning("File di origine dell'import %s non rimosso", import_id)
+
+
+def avvia_analisi_email(app, import_id: int) -> bool:
+    """Fa partire l'analisi di un import email fermo prima dell'analisi.
+
+    Solo import email `pending`, con struttura e senza righe. Le stesse regole
+    dell'import manuale: IA della struttura configurata (interruttore del
+    principale compreso) e slot prenotato prima di partire. Su False il motivo
+    e' in `errori_dettaglio`. L'esito resta sempre in anteprima.
+    """
+    import import_bp
+
+    rec = query_one("SELECT * FROM import_history WHERE id = ?", (import_id,))
+    if (rec is None or not rec['email_from'] or rec['stato'] != 'pending'
+            or rec['struttura_id'] is None or rec['annullato_il']
+            or rec['attesa_inventario_fino']):
+        return False
+    if query_one("SELECT 1 FROM import_preview WHERE import_id = ? LIMIT 1", (import_id,)):
+        return False
+
+    sid = rec['struttura_id']
+    config = app.config['APP_CONFIG']
+    cfg = ai_service.get_ai_config(struttura_id=sid, config=config)
+    ok, errore = ai_service.check_ai_configured(cfg_ia=cfg, uso='import')
+    if not ok:
+        execute("UPDATE import_history SET errori_dettaglio = ? WHERE id = ?",
+                (errore, import_id))
+        return False
+    if not coda_import.prenota(sid, config):
+        execute("UPDATE import_history SET errori_dettaglio = ? WHERE id = ?",
+                (MESSAGGIO_CODA_PIENA, import_id))
+        return False
+
+    try:
+        cur = execute("UPDATE import_history SET stato = 'processing', errori_dettaglio = NULL "
+                      "WHERE id = ? AND stato = 'pending'", (import_id,))
+        if cur.rowcount != 1:
+            coda_import.rilascia(sid)
+            return False
+        uploads_path = app.config['UPLOADS_PATH']
+        filepath = os.path.join(uploads_path, rec['filepath'])
+        ext = rec['tipo_documento'] or allegati.estensione(rec['filename'])
+        tipo = Riconoscimento.da_json(rec['riconoscimento']).tipo
+        timestamp = f"{int(time.time())}_{uuid.uuid4().hex[:8]}"
+        coda_import.avvia(
+            sid, import_bp._run_import_async,
+            args=(app, import_id, filepath, ext, rec['filename'],
+                  os.path.basename(filepath), rec['divisione_id'], cfg, timestamp,
+                  rec['imported_by'], None, uploads_path, sid, None, 'email', tipo),
+            nome=f'import-{import_id}')
+    except Exception:
+        coda_import.rilascia(sid)
+        raise
+    return True
+
+
+# ---------------------------------------------------------------------------
 # Verifiche in attesa dell'inventario
 # ---------------------------------------------------------------------------
 

@@ -222,15 +222,58 @@ def _leggi_form_struttura(form):
     }
 
 
+def _import_da_assegnare(valore):
+    """L'import email senza struttura da cui nasce la struttura, o None.
+
+    Solo il superadmin: per gli altri ruoli `da_import` e' ignorato.
+    """
+    if g.user['ruolo'] != 'superadmin':
+        return None
+    try:
+        import_id = int(valore)
+    except (TypeError, ValueError):
+        return None
+    return query_one(
+        "SELECT * FROM import_history WHERE id = ? AND struttura_id IS NULL "
+        "AND email_from IS NOT NULL", (import_id,))
+
+
+def _struttura_da_dati_letti(rec):
+    """I campi del form precompilati con i dati letti dall'IA nel documento."""
+    from riconoscimento_struttura import Riconoscimento
+    letti = Riconoscimento.da_json(rec['riconoscimento']).dati_letti
+    indirizzo = ', '.join(v for v in (letti.get('indirizzo'), letti.get('citta')) if v)
+    return {'nome': letti.get('denominazione', ''), 'indirizzo': indirizzo,
+            'partita_iva': letti.get('partita_iva', '')}
+
+
+def _prosegui_import(rec, struttura_id, divisione_id):
+    """Dopo la creazione: assegna l'import alla struttura nuova e ne avvia l'analisi."""
+    import import_email
+    try:
+        import_email.assegna_struttura(rec['id'], struttura_id, divisione_id, g.user['id'])
+    except import_email.AssegnazioneRifiutata as e:
+        flash(str(e), 'warning')
+        return redirect(url_for('import.preview', id=rec['id']))
+    if import_email.avvia_analisi_email(current_app._get_current_object(), rec['id']):
+        return redirect(url_for('import.attendi', id=rec['id']))
+    motivo = query_one("SELECT errori_dettaglio FROM import_history WHERE id = ?", (rec['id'],))
+    flash((motivo or {}).get('errori_dettaglio') or 'Analisi non avviata.', 'warning')
+    return redirect(url_for('import.preview', id=rec['id']))
+
+
 @strutture_bp.route('/nuova', methods=['GET', 'POST'])
 @tecnico_o_superadmin_required
 def nuova():
     if request.method == 'POST':
+        rec_import = _import_da_assegnare(request.form.get('da_import'))
+        da_import = rec_import['id'] if rec_import else None
         dati = _leggi_form_struttura(request.form)
         if not dati['nome']:
             flash('Il nome è obbligatorio.', 'danger')
             return render_template('strutture/form.html', struttura=request.form,
-                                   tipi_struttura=_TIPI_STRUTTURA, divisioni=[])
+                                   tipi_struttura=_TIPI_STRUTTURA, divisioni=[],
+                                   da_import=da_import)
         try:
             db = get_db()
             codice = _codice_univoco_struttura(db, dati['nome'])
@@ -269,7 +312,6 @@ def nuova():
                          f'Divisione predefinita creata per struttura "{dati["nome"]}"',
                          struttura_id=struttura_id)
             flash(f'Struttura "{dati["nome"]}" creata con successo.', 'success')
-            return redirect(url_for('strutture.index'))
         except Exception as e:
             try:
                 get_db().rollback()
@@ -277,10 +319,17 @@ def nuova():
                 pass
             current_app.logger.error(f'Errore creazione struttura: {e}')
             flash('Errore durante il salvataggio. Riprovare.', 'danger')
-        return render_template('strutture/form.html', struttura=request.form,
-                               tipi_struttura=_TIPI_STRUTTURA, divisioni=[])
-    return render_template('strutture/form.html', struttura=None,
-                           tipi_struttura=_TIPI_STRUTTURA, divisioni=[])
+            return render_template('strutture/form.html', struttura=request.form,
+                                   tipi_struttura=_TIPI_STRUTTURA, divisioni=[],
+                                   da_import=da_import)
+        if rec_import:
+            return _prosegui_import(rec_import, struttura_id, divisione_id)
+        return redirect(url_for('strutture.index'))
+    rec_import = _import_da_assegnare(request.args.get('da_import'))
+    return render_template('strutture/form.html',
+                           struttura=_struttura_da_dati_letti(rec_import) if rec_import else None,
+                           tipi_struttura=_TIPI_STRUTTURA, divisioni=[],
+                           da_import=rec_import['id'] if rec_import else None)
 
 
 @strutture_bp.route('/<int:struttura_id>/modifica', methods=['GET', 'POST'])

@@ -33,6 +33,95 @@
 </div>
 {% endif %}
 
+{% if da_assegnare %}
+<div class="card mb-3 border-warning">
+    <div class="card-header"><i class="bi bi-building-exclamation me-1"></i> Struttura da assegnare</div>
+    <div class="card-body">
+        <p class="mb-1">
+            Proposta dell'IA:
+            {% if da_assegnare.proposta %}<strong>{{ da_assegnare.proposta.nome }}</strong>
+            {% else %}nessuna struttura esistente{% endif %}
+        </p>
+        {% if da_assegnare.motivo %}<p class="mb-1 text-muted">Motivo: {{ da_assegnare.motivo }}</p>{% endif %}
+        {% if da_assegnare.dati_letti %}
+        <p class="mb-3 small text-muted">
+            Dati letti:
+            {% for chiave, valore in da_assegnare.dati_letti.items() %}{{ chiave }}: {{ valore }}{% if not loop.last %} &middot; {% endif %}{% endfor %}
+        </p>
+        {% endif %}
+        <form method="POST" action="{{ url_for('import.assegna_struttura', id=import_rec.id) }}" class="row g-2 align-items-end">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="col-md-4">
+                <label class="form-label small">Struttura</label>
+                <select class="form-select form-select-sm" name="struttura_id" required>
+                    <option value="">-- Struttura --</option>
+                    {% for s in da_assegnare.strutture %}
+                    <option value="{{ s.id }}" {% if da_assegnare.proposta and s.id == da_assegnare.proposta.id %}selected{% endif %}>{{ s.nome }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-4">
+                <label class="form-label small">Divisione</label>
+                <select class="form-select form-select-sm" name="divisione_id">
+                    <option value="">-- Da scegliere dopo --</option>
+                    {% for s in da_assegnare.strutture %}{% if s.divisioni %}
+                    <optgroup label="{{ s.nome }}">
+                        {% for d in s.divisioni %}<option value="{{ d.id }}">{{ d.nome }}</option>{% endfor %}
+                    </optgroup>
+                    {% endif %}{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-4 d-flex gap-2">
+                <button type="submit" class="btn btn-sm btn-primary">
+                    <i class="bi bi-check-lg me-1"></i> Assegna e avvia analisi
+                </button>
+                {% if da_assegnare.crea %}
+                <a href="{{ url_for('strutture.nuova', da_import=import_rec.id) }}" class="btn btn-sm btn-outline-secondary">
+                    <i class="bi bi-building-add me-1"></i> Crea struttura
+                </a>
+                {% endif %}
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+{% if divisioni_da_scegliere %}
+<div class="card mb-3 border-info">
+    <div class="card-header"><i class="bi bi-diagram-3 me-1"></i> Divisione da scegliere</div>
+    <div class="card-body">
+        <form method="POST" action="{{ url_for('import.scegli_divisione', id=import_rec.id) }}" class="row g-2 align-items-end">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="col-md-6">
+                <select class="form-select form-select-sm" name="divisione_id" required>
+                    <option value="">-- Divisione --</option>
+                    {% for d in divisioni_da_scegliere %}<option value="{{ d.id }}">{{ d.nome }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3">
+                <button type="submit" class="btn btn-sm btn-primary">Imposta divisione</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+{% if fermo %}
+<div class="card mb-3 border-warning">
+    <div class="card-header"><i class="bi bi-pause-circle me-1"></i> Analisi non avviata</div>
+    <div class="card-body">
+        {% if import_rec.errori_dettaglio %}<p class="mb-2">{{ import_rec.errori_dettaglio }}</p>{% endif %}
+        <form method="POST" action="{{ url_for('import.avvia_analisi', id=import_rec.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-sm btn-primary">
+                <i class="bi bi-play-fill me-1"></i> Avvia analisi
+            </button>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+{% if not (da_assegnare or fermo) %}
 <form method="POST" action="{{ url_for('import.esegui', id=import_rec.id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="card mb-3">
@@ -296,6 +385,7 @@
         <a href="{{ url_for('import.upload') }}" class="btn btn-outline-secondary">Annulla</a>
     </div>
 </form>
+{% endif %}
 {% endblock %}
 
 {% block scripts_extra %}

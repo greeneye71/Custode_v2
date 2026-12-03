@@ -13,6 +13,10 @@
   <div class="col-lg-10">
     <form method="POST" action="{{ url_for('strutture.modifica', struttura_id=struttura.get('id')) if struttura and struttura.get('id') else url_for('strutture.nuova') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if da_import %}
+      <input type="hidden" name="da_import" value="{{ da_import }}">
+      <div class="alert alert-info">Dati precompilati dal documento ricevuto per email: controllali prima di salvare. Dopo il salvataggio l'import viene assegnato alla struttura e analizzato.</div>
+      {% endif %}
 
       <div class="card mb-4">
         <div class="card-header"><i class="bi bi-building me-1"></i> Identificazione</div>

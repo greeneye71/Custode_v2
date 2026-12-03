@@ -24,7 +24,7 @@ import coda_import
 from import_esecuzione import (DOC_TYPE_LABELS, Esecutore, Scelte, esegui_import,
                                chiudi_import, ImportNonEseguibile,
                                _rimuovi_file_copiati)  # noqa: F401
-from auth import login_required
+from auth import login_required, superadmin_required
 from riconoscimento_struttura import Riconoscimento
 from models import (query_one, query_all, execute, log_attivita, upload_subdir,
                     nome_file_unico, apparecchio_accessibile,
@@ -890,17 +890,145 @@ def preview(id):
         divisione_attiva_id = div_attiva.get('id')
 
     riconoscimento_motivo = None
+    ric = None
     if import_rec.get('email_from') and import_rec.get('riconoscimento'):
-        riconoscimento_motivo = Riconoscimento.da_json(import_rec['riconoscimento']).motivo
+        ric = Riconoscimento.da_json(import_rec['riconoscimento'])
+        riconoscimento_motivo = ric.motivo
 
     return render_template('import/preview.html',
                            riconoscimento_motivo=riconoscimento_motivo,
+                           **_riquadri_email(import_rec, rows, ric),
                            import_rec=import_rec, rows=rows,
                            nuovi=nuovi, trovati=trovati,
                            tipo_label=tipo_label,
                            apparecchi_list=apparecchi_list,
                            divisioni_list=divisioni_list,
                            divisione_attiva_id=divisione_attiva_id)
+
+
+def _riquadri_email(import_rec, rows, ric):
+    """I dati dei riquadri dell'anteprima per gli import arrivati dalla posta.
+
+    - da assegnare: import senza struttura, solo per il superadmin;
+    - divisione da scegliere: inventario con struttura e senza divisione;
+    - fermo prima dell'analisi: `pending`, con struttura e senza righe.
+    """
+    ruolo = g.user['ruolo']
+    gestisce = ruolo in ('admin', 'tecnico', 'superadmin')
+    email = bool(import_rec.get('email_from'))
+    sid = import_rec['struttura_id']
+    dati = {'da_assegnare': None, 'divisioni_da_scegliere': [], 'fermo': False}
+
+    if email and sid is None and ruolo == 'superadmin':
+        strutture = query_all("SELECT id, nome FROM strutture WHERE attiva = 1 ORDER BY nome")
+        divisioni = query_all("SELECT id, nome, struttura_id FROM divisioni "
+                              "WHERE attiva = 1 ORDER BY nome")
+        for s in strutture:
+            s['divisioni'] = [d for d in divisioni if d['struttura_id'] == s['id']]
+        proposta = None
+        if ric and ric.struttura_id:
+            proposta = next((s for s in strutture if s['id'] == ric.struttura_id), None)
+        dati['da_assegnare'] = {
+            'strutture': strutture, 'proposta': proposta,
+            'motivo': ric.motivo if ric else None,
+            'dati_letti': ric.dati_letti if ric else {},
+            'crea': proposta is None,
+        }
+        return dati
+
+    if sid is None or not gestisce:
+        return dati
+    if (import_rec['tipo_import'] == 'inventario' and import_rec['divisione_id'] is None
+            and not import_rec['completed_at']):
+        dati['divisioni_da_scegliere'] = query_all(
+            "SELECT id, nome FROM divisioni WHERE attiva = 1 AND struttura_id = ? ORDER BY nome",
+            (sid,))
+    dati['fermo'] = (email and import_rec['stato'] == 'pending' and not rows
+                     and not import_rec.get('attesa_inventario_fino')
+                     and not import_rec.get('annullato_il'))
+    return dati
+
+
+def _form_int(nome):
+    try:
+        return int(request.form.get(nome, ''))
+    except (TypeError, ValueError):
+        return None
+
+
+def _dopo_avvio(id, avviato):
+    """Redirect dopo un tentativo di avvio: attesa, oppure anteprima con il motivo."""
+    if avviato:
+        return redirect(url_for('import.attendi', id=id))
+    rec = query_one("SELECT errori_dettaglio FROM import_history WHERE id = ?", (id,))
+    flash((rec or {}).get('errori_dettaglio') or 'Analisi non avviata.', 'warning')
+    return redirect(url_for('import.preview', id=id))
+
+
+@import_bp.route('/import/<int:id>/assegna-struttura', methods=['POST'])
+@superadmin_required
+def assegna_struttura(id):
+    """Il superadmin assegna una struttura esistente a un import email senza struttura."""
+    import import_email
+
+    rec = query_one("SELECT id FROM import_history WHERE id = ? AND struttura_id IS NULL",
+                    (id,))
+    if not rec:
+        flash('Import non trovato.', 'danger')
+        return redirect(url_for('import.upload'))
+    struttura_id = _form_int('struttura_id')
+    divisione_id = _form_int('divisione_id')  # vuota: da scegliere dopo
+    if struttura_id is None or (request.form.get('divisione_id') and divisione_id is None):
+        flash('Struttura o divisione non valida.', 'danger')
+        return redirect(url_for('import.preview', id=id))
+    try:
+        import_email.assegna_struttura(id, struttura_id, divisione_id, g.user['id'])
+    except import_email.AssegnazioneRifiutata as e:
+        flash(str(e), 'danger')
+        return redirect(url_for('import.preview', id=id))
+    return _dopo_avvio(id, import_email.avvia_analisi_email(
+        current_app._get_current_object(), id))
+
+
+@import_bp.route('/import/<int:id>/divisione', methods=['POST'])
+@login_required
+def scegli_divisione(id):
+    """Divisione di un import email arrivato senza divisione."""
+    from models import divisione_accessibile
+
+    rec = get_import_in_scope(id)
+    if not rec or not _ruolo_vede_ogni_divisione():
+        flash('Import non trovato.', 'danger')
+        return redirect(url_for('import.upload'))
+    if rec['struttura_id'] is None or rec['divisione_id'] is not None:
+        flash('La divisione di questo import non si può scegliere.', 'warning')
+        return redirect(url_for('import.preview', id=id))
+    div = divisione_accessibile(_form_int('divisione_id'))
+    if not div or div['struttura_id'] != rec['struttura_id'] or not div['attiva']:
+        flash('Divisione non valida per la struttura di questo import.', 'danger')
+        return redirect(url_for('import.preview', id=id))
+    cur = execute("UPDATE import_history SET divisione_id = ? "
+                  "WHERE id = ? AND divisione_id IS NULL", (div['id'], id))
+    if cur.rowcount:
+        log_attivita(g.user['id'], 'import_assegnato', 'import_history', id,
+                     f"{rec['filename']}: divisione {div['nome']}",
+                     request.remote_addr, struttura_id=rec['struttura_id'])
+        flash(f"Divisione impostata: {div['nome']}.", 'success')
+    return redirect(url_for('import.preview', id=id))
+
+
+@import_bp.route('/import/<int:id>/avvia-analisi', methods=['POST'])
+@login_required
+def avvia_analisi(id):
+    """Riavvia l'analisi di un import email fermo prima dell'analisi."""
+    import import_email
+
+    rec = get_import_in_scope(id)
+    if not rec or not _ruolo_vede_ogni_divisione():
+        flash('Import non trovato.', 'danger')
+        return redirect(url_for('import.upload'))
+    return _dopo_avvio(id, import_email.avvia_analisi_email(
+        current_app._get_current_object(), id))
 
 
 def _esecutore_da_richiesta():
