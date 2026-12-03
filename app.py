@@ -354,6 +354,9 @@ def create_app():
     # ---------------------------------------------------------------------------
     # Context processor: inject common variables into all templates
     # ---------------------------------------------------------------------------
+    import telegram_collegamento as _tc
+    app.jinja_env.filters['data_locale'] = _tc.data_locale
+
     @app.context_processor
     def inject_globals():
         """Make config, user, and division data available in all templates."""

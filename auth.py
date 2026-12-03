@@ -722,7 +722,7 @@ def account_telegram_codice():
     # Mai il codice nel log.
     log_attivita(g.user['id'], 'telegram_codice_generato', 'utenti', g.user['id'],
                  'dal profilo', struttura_id=None)
-    scade = adesso + telegram_collegamento.VALIDITA_CODICE
+    scade = telegram_collegamento.utc_a_locale(adesso + telegram_collegamento.VALIDITA_CODICE)
     risposta = current_app.make_response(
         _pagina_account(codice=codice, scade_alle=scade.strftime('%H:%M')))
     risposta.headers['Cache-Control'] = 'no-store'

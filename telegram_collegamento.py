@@ -10,13 +10,26 @@ import hashlib
 import hmac
 import re
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from riconoscimento_struttura import trova_mittente
 
 CIFRE_CODICE = 8
 VALIDITA_CODICE = timedelta(minutes=10)
 _FORMATO_DATA = '%Y-%m-%d %H:%M:%S'
+
+
+def utc_a_locale(dt_utc):
+    """Data naive UTC -> datetime naive nell'ora locale del server."""
+    return dt_utc.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+
+
+def data_locale(testo):
+    """Filtro Jinja: 'YYYY-MM-DD HH:MM:SS' (UTC) -> 'dd/mm/YYYY HH:MM' locale."""
+    try:
+        return utc_a_locale(datetime.strptime(testo, _FORMATO_DATA)).strftime('%d/%m/%Y %H:%M')
+    except (TypeError, ValueError):
+        return testo or '-'
 
 
 def _hash(codice):
@@ -35,7 +48,10 @@ def genera_codice(conn, utente_id, adesso):
 
 
 def collega(conn, telegram_id, codice, adesso):
-    """Collega `telegram_id` all'account del codice; il Mittente o None."""
+    """Collega `telegram_id` all'account del codice; il Mittente o None.
+
+    `adesso` e' un datetime naive in UTC (come le date salvate nel database).
+    """
     codice = re.sub(r'\s+', '', codice or '')
     if not re.fullmatch(rf'\d{{{CIFRE_CODICE}}}', codice):
         return None
@@ -63,10 +79,16 @@ def collega(conn, telegram_id, codice, adesso):
         conn.execute(
             "UPDATE utenti SET telegram_id = NULL, telegram_collegato_il = NULL "
             "WHERE telegram_id = ? AND id != ?", (telegram_id, mittente.id))
-        conn.execute(
+        # Monouso atomico: l'UPDATE vale solo se il codice e' ancora quello.
+        cur = conn.execute(
             "UPDATE utenti SET telegram_id = ?, telegram_collegato_il = ?, "
-            "telegram_codice_hash = NULL, telegram_codice_scade = NULL WHERE id = ?",
-            (telegram_id, adesso.strftime(_FORMATO_DATA), mittente.id))
+            "telegram_codice_hash = NULL, telegram_codice_scade = NULL "
+            "WHERE id = ? AND telegram_codice_hash = ? AND telegram_codice_scade >= ?",
+            (telegram_id, adesso.strftime(_FORMATO_DATA), mittente.id, atteso,
+             adesso.strftime(_FORMATO_DATA)))
+        if cur.rowcount == 0:
+            conn.rollback()
+            return None
         conn.commit()
     except Exception:
         conn.rollback()

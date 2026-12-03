@@ -124,7 +124,7 @@ def test_codice_mostrato_una_volta(client, conn, tecnico):
     risposta = client.post('/account/telegram/codice')
     assert risposta.status_code == 200
     html = risposta.get_data(as_text=True)
-    codice = re.search(r'\b(\d{8})\b', html).group(1)
+    codice = re.search(r'font-monospace[^>]*>\s*(\d{8})\s*<', html).group(1)
     assert '/collega' in html
     assert codice not in client.get('/account').get_data(as_text=True)
 
@@ -188,7 +188,7 @@ def test_schede_mostrano_lo_stato(client, conn, tecnico, scenario_base):
     conn.commit()
     _entra(client, 'sup@x.it')
     html = client.get(f'/admin/tecnici/{tecnico}/modifica').get_data(as_text=True)
-    assert 'collegato dal 2026-12-01' in html and 'csrf_token' in html
+    assert 'collegato dal 01/12/2026' in html and 'csrf_token' in html
     html = client.get(f'/admin/utenti/{uid}/modifica').get_data(as_text=True)
     assert 'Telegram: non collegato' in html
 
@@ -197,3 +197,58 @@ def test_menu_ha_il_mio_account(client, conn, tecnico):
     _entra(client, 'tec@x.it')
     html = client.get('/account').get_data(as_text=True)
     assert 'href="/account"' in html and 'Il mio account' in html
+
+
+def test_monouso_atomico_se_il_codice_cambia_a_meta(conn, tecnico, monkeypatch):
+    import telegram_collegamento as tc
+    codice = genera_codice(conn, tecnico, ADESSO)
+    originale = tc.trova_mittente
+
+    def concorrente(c, email):
+        # Un'altra richiesta consuma il codice tra il controllo e la scrittura.
+        c.execute("UPDATE utenti SET telegram_codice_hash=NULL WHERE id=?", (tecnico,))
+        return originale(c, email)
+    monkeypatch.setattr(tc, 'trova_mittente', concorrente)
+    assert collega(conn, 555, codice, ADESSO) is None
+    assert _tg(conn, tecnico) is None
+
+
+def test_eliminato_non_e_riconosciuto(conn, tecnico):
+    collega(conn, 555, genera_codice(conn, tecnico, ADESSO), ADESSO)
+    conn.execute("UPDATE utenti SET eliminato_il='2026-12-01 10:00:00' WHERE id=?", (tecnico,))
+    conn.commit()
+    assert utente_collegato(conn, 555) is None
+
+
+@pytest.mark.parametrize('email,ruolo', [('tec@x.it', 'tecnico'), ('ut@x.it', 'utente')])
+def test_tecnico_e_utente_non_scollegano_da_admin(client, conn, tecnico, utente_semplice, email, ruolo):
+    conn.execute("UPDATE utenti SET telegram_id=9 WHERE id=?", (utente_semplice,))
+    conn.commit()
+    _entra(client, email)
+    client.post(f'/admin/utenti/{utente_semplice}/telegram/scollega')
+    assert _tg(conn, utente_semplice) == 9
+
+
+def test_scheda_utente_mostra_collegato(client, conn, scenario_base):
+    uid = _utente(conn, 'u4@x.it', 'admin', scenario_base['struttura_id'])
+    conn.execute("UPDATE utenti SET telegram_id=7, telegram_collegato_il='2026-12-01 09:00:00' WHERE id=?", (uid,))
+    _utente(conn, 'sup@x.it', 'superadmin')
+    conn.commit()
+    _entra(client, 'sup@x.it')
+    html = client.get(f'/admin/utenti/{uid}/modifica').get_data(as_text=True)
+    assert 'Telegram: collegato dal 01/12/2026' in html
+
+
+def test_data_locale_e_ora_scadenza_locale(client, conn, tecnico):
+    import telegram_collegamento as tc
+    locale = tc.utc_a_locale(ADESSO)
+    assert tc.data_locale('2026-12-03 10:00:00') == locale.strftime('%d/%m/%Y %H:%M')
+    assert tc.data_locale(None) == '-'
+    _entra(client, 'tec@x.it')
+    html = client.post('/account/telegram/codice').get_data(as_text=True)
+    ora = re.search(r'fino alle (\d\d:\d\d)', html).group(1)
+    atteso = tc.utc_a_locale(datetime.now(__import__('datetime').timezone.utc).replace(tzinfo=None)
+                             + tc.VALIDITA_CODICE)
+    scarto = abs(datetime.strptime(ora, '%H:%M').hour * 60 + datetime.strptime(ora, '%H:%M').minute
+                 - (atteso.hour * 60 + atteso.minute))
+    assert min(scarto, 1440 - scarto) <= 2

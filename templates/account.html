@@ -31,7 +31,7 @@
             <div class="card-header fw-semibold"><i class="bi bi-telegram me-1"></i> Telegram</div>
             <div class="card-body">
                 {% if telegram.collegato %}
-                <p>Telegram collegato dal {{ telegram.collegato_il }}.</p>
+                <p>Telegram collegato dal {{ telegram.collegato_il|data_locale }}.</p>
                 <form method="POST" action="{{ url_for('auth.account_telegram_scollega') }}"
                       onsubmit="return confirm('Scollegare Telegram da questo account?')">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
