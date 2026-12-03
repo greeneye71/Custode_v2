@@ -22,6 +22,23 @@ from struttura_service import RIFERIMENTI_UTENTE
 PASSWORD_INUTILIZZABILE = '!utente-eliminato'
 
 
+def abilita_tecnici(conn, struttura_id):
+    """Abilita tutti i tecnici attivi su una struttura appena creata (3.0.2).
+
+    I tecnici sono abilitati di default: il superadmin toglie l'abilitazione
+    dal modulo del tecnico, invece di doverla aggiungere a ogni struttura
+    nuova. Solo account attivi e non cancellati; le strutture esistenti non
+    si toccano. Restituisce quante abilitazioni ha aggiunto. Il chiamante
+    apre e chiude la transazione.
+    """
+    return conn.execute(
+        """INSERT OR IGNORE INTO tecnici_strutture (tecnico_id, struttura_id)
+           SELECT id, ? FROM utenti
+           WHERE ruolo = 'tecnico' AND attivo = 1 AND eliminato_il IS NULL""",
+        (struttura_id,)
+    ).rowcount
+
+
 def email_liberata(email, utente_id):
     """La forma in cui si sposta l'indirizzo di un utente cancellato.
 

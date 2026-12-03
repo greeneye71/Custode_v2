@@ -1900,9 +1900,11 @@ def tecnico_nuovo():
     strutture = query_all("SELECT id, nome FROM strutture WHERE attiva=1 ORDER BY nome")
 
     if request.method == 'GET':
+        # Abilitato di default su tutte: il superadmin toglie quelle che non servono.
         return render_template('admin/tecnico_form.html',
                                tecnico=None, errors={},
-                               strutture=strutture, strutture_assegnate=[])
+                               strutture=strutture,
+                               strutture_assegnate=[s['id'] for s in strutture])
 
     errors = {}
     nome     = request.form.get('nome', '').strip()

@@ -31,6 +31,8 @@ import sys
 import tempfile
 from datetime import datetime
 
+from utente_service import abilita_tecnici
+
 # Forza UTF-8 su Windows (nomi di struttura e messaggi contengono accenti)
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -613,6 +615,11 @@ class Importatore:
         })
         self.rep.conta('strutture', 'importati')
         print(f"  Creata struttura: {nome} (codice {codice}, id {self.struttura_id})")
+        # Come una struttura creata dall'interfaccia: i tecnici attivi del
+        # target sono abilitati di default (3.0.2).
+        abilitati = abilita_tecnici(self.conn, self.struttura_id)
+        if abilitati:
+            print(f"  Tecnici abilitati di default sulla nuova struttura: {abilitati}")
 
     def _codice_univoco(self, nome):
         base = ''.join(c for c in nome.upper() if c.isalnum())[:8] or 'IMPORT'

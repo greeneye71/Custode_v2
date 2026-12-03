@@ -21,6 +21,7 @@ from ai_service import (ANTHROPIC_MODELS, GEMINI_MODELS, OPENAI_MODELS, AI_PROVI
                         AI_PROVIDER_DEFAULTS, PROVIDER_CLOUD, cataloghi_per_pagina,
                         modelli_con_capacita, capacita_modello)
 from sicurezza_url import valida_url_ai_locale
+from utente_service import abilita_tecnici
 
 strutture_bp = Blueprint('strutture', __name__, url_prefix='/strutture')
 
@@ -292,7 +293,9 @@ def nuova():
             )
             struttura_id = cur.lastrowid
             divisione_id = _crea_divisione_predefinita(db, struttura_id, dati['nome'])
-            # Se tecnico, auto-assegna alla nuova struttura
+            # I tecnici attivi sono abilitati di default (chi crea compreso,
+            # se e' un tecnico); l'abilitazione si toglie dal modulo del tecnico.
+            tecnici_abilitati = abilita_tecnici(db, struttura_id)
             if g.user['ruolo'] == 'tecnico':
                 db.execute(
                     "INSERT OR IGNORE INTO tecnici_strutture (tecnico_id, struttura_id) VALUES (?, ?)",
@@ -306,7 +309,8 @@ def nuova():
             # globali (ai_chiavi.py), cosi' una modifica del default raggiunge
             # anche le strutture create prima.
             log_attivita(g.user['id'], 'crea', 'struttura', struttura_id,
-                         f'Struttura "{dati["nome"]}" creata')
+                         f'Struttura "{dati["nome"]}" creata '
+                         f'({tecnici_abilitati} tecnici abilitati di default)')
             log_attivita(g.user['id'], 'creazione', 'divisioni', divisione_id,
                          f'Divisione predefinita creata per struttura "{dati["nome"]}"',
                          struttura_id=struttura_id)

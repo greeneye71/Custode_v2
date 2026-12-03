@@ -203,7 +203,7 @@ Four roles:
 |------|-------|
 | `superadmin` | All facilities. Can impersonate a struttura; global operations (backup, reset, global config). |
 | `admin` | One struttura: its users, divisions, per-facility config, and all its data. |
-| `tecnico` | The facilities assigned via `tecnici_strutture`; selects the active one at login. |
+| `tecnico` | The facilities assigned via `tecnici_strutture`; selects the active one at login. Since 3.0.2 every active tecnico is enabled by default on a newly created struttura (`utente_service.abilita_tecnici`, also used by `importa_installazione.py`); the superadmin removes it from the tecnico form. |
 | `utente` | The divisions assigned via `utenti_divisioni`. Can create and edit records there, but not delete or dismiss. |
 
 Decorators in `auth.py`: `login_required`, `admin_required`, `superadmin_required`, `tecnico_o_admin_required`, `tecnico_o_superadmin_required`, `operazione_globale_required`.
