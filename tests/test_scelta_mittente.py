@@ -443,6 +443,29 @@ def test_rianalisi_che_non_parte_non_lascia_processing(app, amb, ia, monkeypatch
     assert _rianalizza(app, iid).esito == 'importato'
 
 
+def test_rianalisi_con_percorso_illeggibile_non_lascia_processing(app, amb, ia,
+                                                                   monkeypatch):
+    """Percorso ed estensione si calcolano dopo la prenotazione: se sollevano,
+    il record torna fermo e lo slot si libera. `filepath` e' NOT NULL nello
+    schema: si fa sollevare il calcolo dell'estensione."""
+    import allegati
+    from import_email import MESSAGGIO_AVVIO_FALLITO
+    from models import execute
+    iid = _da_assegnare(app, amb, ia)
+    _applica(app, iid, amb['tec'], amb['alfa'], amb['a1'])
+    with app.app_context():
+        execute("UPDATE import_history SET tipo_documento = NULL WHERE id = ?", (iid,))
+
+    def _esplode(nome):
+        raise TypeError('nome del file illeggibile')
+    monkeypatch.setattr(allegati, 'estensione', _esplode)
+    voce = _rianalizza(app, iid)
+    assert voce.esito == 'da_confermare' and voce.nota == MESSAGGIO_AVVIO_FALLITO
+    rec = _rec(app, iid)
+    assert (rec['stato'], rec['errori_dettaglio']) == ('pending', MESSAGGIO_AVVIO_FALLITO)
+    assert coda_import.stato() == (0, {}) and ia.analisi == []
+
+
 def test_divisione_scelta_dal_web_toglie_la_nota_di_attesa(client, app, amb, ia):
     from import_email import MESSAGGIO_DIVISIONE_SCELTA
     from models import execute

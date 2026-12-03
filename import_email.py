@@ -1213,9 +1213,11 @@ def rianalizza(import_id: int, ctx: ContestoMessaggio) -> VoceFile:
             raise _non_valida()
         return ferma(motivo)
 
-    filepath = os.path.join(ctx.uploads_path, rec['filepath'])
-    ext = rec['tipo_documento'] or allegati.estensione(filename)
     try:
+        # Tutto dopo la prenotazione sta qui: un record senza filepath non
+        # deve lasciare lo slot occupato e il record 'processing'.
+        filepath = os.path.join(ctx.uploads_path, rec['filepath'])
+        ext = rec['tipo_documento'] or allegati.estensione(filename)
         # Con il principale l'analisi ha la sua riga d'uso: il riconoscimento
         # e' gia' stato registrato quando il file e' arrivato.
         _esegui_analisi(import_id, filepath, os.path.basename(filepath), ext, filename,
