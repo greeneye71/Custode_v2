@@ -12,7 +12,7 @@ from functools import wraps
 
 from flask import (
     Blueprint, render_template, request, redirect, url_for,
-    session, flash, g, current_app
+    session, flash, g, current_app, abort
 )
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -686,6 +686,61 @@ def logout_ovunque():
     session.clear()
     flash('Tutte le sessioni della struttura sono state revocate, inclusa la tua.', 'info')
     return redirect(url_for('auth.login'))
+
+
+def _account_telegram_ammesso():
+    from riconoscimento_struttura import RUOLI_AMMESSI
+    return g.user['ruolo'] in RUOLI_AMMESSI
+
+
+def _pagina_account(codice=None, scade_alle=None):
+    import telegram_collegamento
+    ammesso = _account_telegram_ammesso()
+    stato_tg = (telegram_collegamento.stato(get_db(), g.user['id'])
+                if ammesso else {'collegato': False, 'collegato_il': None})
+    return render_template('account.html', telegram_ammesso=ammesso,
+                           telegram=stato_tg, codice=codice, scade_alle=scade_alle)
+
+
+@auth_bp.route('/account')
+@login_required
+def account():
+    """Il mio account: dati personali e collegamento a Telegram."""
+    return _pagina_account()
+
+
+@auth_bp.route('/account/telegram/codice', methods=['POST'])
+@login_required
+def account_telegram_codice():
+    """Genera il codice di collegamento. Si mostra una volta, senza redirect."""
+    import telegram_collegamento
+    from datetime import datetime, timezone
+    if not _account_telegram_ammesso():
+        abort(403)
+    adesso = datetime.now(timezone.utc).replace(tzinfo=None)
+    codice = telegram_collegamento.genera_codice(get_db(), g.user['id'], adesso)
+    # Mai il codice nel log.
+    log_attivita(g.user['id'], 'telegram_codice_generato', 'utenti', g.user['id'],
+                 'dal profilo', struttura_id=None)
+    scade = adesso + telegram_collegamento.VALIDITA_CODICE
+    risposta = current_app.make_response(
+        _pagina_account(codice=codice, scade_alle=scade.strftime('%H:%M')))
+    risposta.headers['Cache-Control'] = 'no-store'
+    return risposta
+
+
+@auth_bp.route('/account/telegram/scollega', methods=['POST'])
+@login_required
+def account_telegram_scollega():
+    import telegram_collegamento
+    if not _account_telegram_ammesso():
+        abort(403)
+    uid = g.user['id']
+    if telegram_collegamento.scollega(get_db(), uid):
+        log_attivita(uid, 'telegram_scollegato', 'utenti', uid, 'dal profilo',
+                     struttura_id=None)
+        flash('Telegram scollegato.', 'success')
+    return redirect(url_for('auth.account'))
 
 
 @auth_bp.route('/cambio-password', methods=['GET', 'POST'])

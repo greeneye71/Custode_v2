@@ -360,6 +360,28 @@ def utente_modifica(id):
     return redirect(url_for('admin.utenti'))
 
 
+@admin_bp.route('/utenti/<int:id>/telegram/scollega', methods=['POST'])
+@admin_required
+def utente_telegram_scollega(id):
+    """Scollega Telegram da un utente. Admin: solo la propria struttura."""
+    import telegram_collegamento
+    utente = query_one("SELECT * FROM utenti WHERE id = ?", (id,))
+    if not utente:
+        flash('Utente non trovato.', 'danger')
+        return redirect(url_for('admin.utenti'))
+    if not _check_utente_scope(utente):
+        flash('Non hai i permessi per questa operazione.', 'danger')
+        return redirect(url_for('admin.utenti'))
+    if utente['ruolo'] == 'tecnico':
+        flash('I tecnici si gestiscono dalla loro pagina.', 'warning')
+        return redirect(url_for('admin.tecnici'))
+    if telegram_collegamento.scollega(get_db(), id):
+        log_attivita(g.user['id'], 'telegram_scollegato', 'utenti', id,
+                     f"da {g.user['email']}", struttura_id=utente.get('struttura_id'))
+        flash('Telegram scollegato.', 'success')
+    return redirect(url_for('admin.utente_modifica', id=id))
+
+
 @admin_bp.route('/utenti/<int:id>/reset-password', methods=['POST'])
 @admin_required
 def utente_reset_password(id):
@@ -2026,6 +2048,22 @@ def tecnico_modifica(id):
                  struttura_id=None)
     flash(f"Tecnico {nome} {cognome} aggiornato.", 'success')
     return redirect(url_for('admin.tecnici'))
+
+
+@admin_bp.route('/tecnici/<int:id>/telegram/scollega', methods=['POST'])
+@superadmin_required
+def tecnico_telegram_scollega(id):
+    """Scollega Telegram da un tecnico (solo superadmin)."""
+    import telegram_collegamento
+    tecnico = query_one("SELECT id FROM utenti WHERE id = ? AND ruolo = 'tecnico'", (id,))
+    if not tecnico:
+        flash('Tecnico non trovato.', 'danger')
+        return redirect(url_for('admin.tecnici'))
+    if telegram_collegamento.scollega(get_db(), id):
+        log_attivita(g.user['id'], 'telegram_scollegato', 'utenti', id,
+                     f"da {g.user['email']}", struttura_id=None)
+        flash('Telegram scollegato.', 'success')
+    return redirect(url_for('admin.tecnico_modifica', id=id))
 
 
 @admin_bp.route('/tecnici/<int:id>/elimina', methods=['POST'])

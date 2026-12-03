@@ -98,5 +98,24 @@
             </div>
         </form>
     </div>
+    {% if tecnico %}
+    <div class="col-lg-4">
+        <div class="card">
+            <div class="card-header"><i class="bi bi-telegram me-1"></i> Telegram</div>
+            <div class="card-body">
+                {% if tecnico and tecnico.telegram_id %}
+                <p class="small mb-2"><i class="bi bi-telegram me-1"></i> Telegram: collegato dal {{ tecnico.telegram_collegato_il or '-' }}</p>
+                <form method="POST" action="{{ url_for('admin.tecnico_telegram_scollega', id=tecnico.id) }}"
+                      onsubmit="return confirm('Scollegare Telegram da questo account?')">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-outline-danger btn-sm">Scollega</button>
+                </form>
+                {% else %}
+                <p class="small mb-0 text-muted"><i class="bi bi-telegram me-1"></i> Telegram: non collegato</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    {% endif %}
 </div>
 {% endblock %}
