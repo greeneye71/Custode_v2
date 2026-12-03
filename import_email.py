@@ -367,6 +367,23 @@ def _registra_uso_verbale(fr, ctx, cfg, usa_principale, import_id, pdf_path):
         ai_service.pagine_documento(pdf_path, 'pdf'), fr.uso, db_path=ctx.db_path)
 
 
+def _voce_importato(filename, import_id, tipo, sid, did, motivo, esito):
+    """La voce del riepilogo per un import confermato da solo."""
+    nome_s, nome_d = _nomi(sid, did)
+    voce = VoceFile(
+        filename, 'importato', import_id=import_id, tipo=tipo,
+        struttura_nome=nome_s, divisione_nome=nome_d, motivo=motivo,
+        conteggi={'inseriti': len(esito.apparecchi_inseriti),
+                  'aggiornati': len(esito.apparecchi_aggiornati),
+                  'gia_presenti': len(esito.apparecchi_invariati),
+                  'verifiche': len(esito.verifiche_inserite),
+                  'manutenzioni': len(esito.manutenzioni_inserite)},
+        aggiornati=_matricole(esito.apparecchi_aggiornati))
+    if esito.errori:
+        voce.anomalie.append(f"{esito.errori} righe non importate.")
+    return voce
+
+
 def _analizza_e_decidi(fr, ctx, cfg, usa_principale, uso_analisi, inventari_confermati):
     import import_bp
 
@@ -420,19 +437,7 @@ def _analizza_e_decidi(fr, ctx, cfg, usa_principale, uso_analisi, inventari_conf
                             motivo=ric.motivo, anomalie=[str(e)])
         if tipo == 'inventario':
             inventari_confermati.add((sid, did))
-        nome_s, nome_d = _nomi(sid, did)
-        voce = VoceFile(
-            a.filename, 'importato', import_id=import_id, tipo=tipo,
-            struttura_nome=nome_s, divisione_nome=nome_d, motivo=ric.motivo,
-            conteggi={'inseriti': len(esito.apparecchi_inseriti),
-                      'aggiornati': len(esito.apparecchi_aggiornati),
-                      'gia_presenti': len(esito.apparecchi_invariati),
-                      'verifiche': len(esito.verifiche_inserite),
-                      'manutenzioni': len(esito.manutenzioni_inserite)},
-            aggiornati=_matricole(esito.apparecchi_aggiornati))
-        if esito.errori:
-            voce.anomalie.append(f"{esito.errori} righe non importate.")
-        return voce
+        return _voce_importato(a.filename, import_id, tipo, sid, did, ric.motivo, esito)
 
     testi = [x.testo for x in anomalie]
 
@@ -623,3 +628,107 @@ def _elabora_allegati(msg, ctx):
         # non arrivati all'import (coda piena, eccezione).
         _pulisci(riconosciuti)
     return voci, esito
+
+
+# ---------------------------------------------------------------------------
+# Verifiche in attesa dell'inventario
+# ---------------------------------------------------------------------------
+
+_FORMATO_DATA = '%Y-%m-%d %H:%M:%S'
+_NOTA_ATTESA_SCADUTA = "Inventario non arrivato entro 24 ore: da confermare"
+
+
+def _inventario_arrivato(rec):
+    """Un inventario confermato, non annullato, della stessa struttura e divisione."""
+    return query_one(
+        "SELECT 1 FROM import_history WHERE tipo_import = 'inventario' "
+        "AND struttura_id = ? AND divisione_id = ? AND completed_at IS NOT NULL "
+        "AND completed_at >= ? AND annullato_il IS NULL AND righe_importate > 0",
+        (rec['struttura_id'], rec['divisione_id'], rec['created_at'])) is not None
+
+
+def _in_anteprima(rec, nota, ric):
+    """Chiude l'attesa: l'import resta da confermare a mano, senza scadenza."""
+    execute("UPDATE import_history SET stato = 'completed', attesa_inventario_fino = NULL, "
+            "errori_dettaglio = ? WHERE id = ?", (nota, rec['id']))
+    log_attivita(None, 'import_attesa_chiusa', 'import_history', rec['id'], nota,
+                 struttura_id=rec['struttura_id'])
+    fresco = query_one("SELECT * FROM import_history WHERE id = ?", (rec['id'],))
+    return VoceFile(rec['filename'], 'da_confermare', import_id=rec['id'],
+                    tipo=rec['tipo_import'], motivo=ric.motivo, nota=nota,
+                    anomalie=[x.testo for x in anomalie_bloccanti(fresco, ric)])
+
+
+def _risolvi_attesa(rec, conn, app_config, limite):
+    """La voce di riepilogo se l'attesa si chiude, None se continua."""
+    import import_bp
+
+    ric = Riconoscimento.da_json(rec['riconoscimento'])
+    sid, did = rec['struttura_id'], rec['divisione_id']
+    motivo_stop = None
+
+    if _inventario_arrivato(rec):
+        riga = query_one("SELECT email FROM utenti WHERE id = ?", (rec['imported_by'],))
+        mittente = trova_mittente(conn, riga['email'] if riga else None)
+        if mittente is None:
+            motivo_stop = "Mittente non più ammesso a importare: da confermare"
+        elif sid not in [s.id for s in perimetro(
+                conn, mittente, sid if app_config.get('single_struttura') else None)]:
+            motivo_stop = "Struttura non più nel perimetro del mittente: da confermare"
+        else:
+            import_bp.riabbina_anteprima(rec['id'], sid)
+            rec = query_one("SELECT * FROM import_history WHERE id = ?", (rec['id'],))
+            if not anomalie_bloccanti(rec, ric):
+                esecutore = Esecutore(mittente.id, mittente.ruolo, sid)
+                try:
+                    esito = conferma(rec, esecutore,
+                                     uploads_path=current_app.config['UPLOADS_PATH'])
+                except ImportNonEseguibile as e:
+                    motivo_stop = str(e)
+                else:
+                    return _voce_importato(rec['filename'], rec['id'], rec['tipo_import'],
+                                           sid, did, ric.motivo, esito)
+
+    if motivo_stop:
+        return _in_anteprima(rec, motivo_stop, ric)
+    if rec['attesa_inventario_fino'] <= limite:
+        return _in_anteprima(rec, _NOTA_ATTESA_SCADUTA, ric)
+    return None
+
+
+def controlla_attese(app_config: dict, adesso: datetime | None = None) -> list[RiepilogoMessaggio]:
+    """Riprende le verifiche in attesa dell'inventario (richiede il contesto app).
+
+    `adesso` e' UTC senza fuso, come le date del database. Per ogni attesa che
+    si chiude, confermata o passata in anteprima, parte un riepilogo ai
+    superadmin (senza conferma al mittente); le altre non producono nulla.
+    """
+    adesso = adesso or datetime.now(timezone.utc).replace(tzinfo=None)
+    limite = adesso.strftime(_FORMATO_DATA)
+    attese = query_all(
+        "SELECT * FROM import_history WHERE stato = 'pending' "
+        "AND attesa_inventario_fino IS NOT NULL AND completed_at IS NULL ORDER BY id")
+    riepiloghi = []
+    if not attese:
+        return riepiloghi
+    conn = sqlite3.connect(current_app.config['DATABASE_PATH'], timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        for rec in attese:
+            try:
+                voce = _risolvi_attesa(rec, conn, app_config, limite)
+            except Exception as e:
+                logger.error("Attesa dell'import %s non controllata: %s",
+                             rec['id'], type(e).__name__)
+                continue
+            if voce is None:
+                continue
+            mittente = trova_mittente(conn, rec['email_from'])
+            r = RiepilogoMessaggio(
+                rec['email_from'] or '', (mittente.nome or None) if mittente else None,
+                rec['email_subject'] or '(nessun oggetto)', rec['created_at'] or '', [voce])
+            invia_riepiloghi(app_config, conn, r, None)
+            riepiloghi.append(r)
+    finally:
+        conn.close()
+    return riepiloghi

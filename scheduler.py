@@ -151,6 +151,13 @@ class BackgroundScheduler:
             check_all_emails(self.app)
         except Exception as e:
             logger.error(f"Errore controllo email: {e}")
+        # Le verifiche in attesa dell'inventario si chiudono anche con IMAP spento.
+        try:
+            import import_email
+            with self.app.app_context():
+                import_email.controlla_attese(self.app.config['APP_CONFIG'])
+        except Exception as e:
+            logger.error(f"Errore controllo attese inventario: {e}")
 
     def _cleanup_sessions(self):
         """Rimuove le sessioni scadute dal database."""
