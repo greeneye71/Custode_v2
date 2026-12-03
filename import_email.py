@@ -127,6 +127,26 @@ def _senza_chiamata(ctx, motivo):
     return ric
 
 
+def _intestazione(percorso, filename, ext):
+    """L'inizio del testo del documento, '' se non si legge."""
+    try:
+        return ai_service.intestazione_documento(percorso, ext)
+    except Exception as e:
+        logger.warning("Intestazione di %s non leggibile: %s", filename, type(e).__name__)
+        return ''
+
+
+def _testo_scarso(ext, intestazione):
+    """Un PDF la cui prima pagina e' un'immagine."""
+    return ext == 'pdf' and len(intestazione.strip()) < _MIN_TESTO_PDF
+
+
+def _scansionato(percorso, ext) -> bool:
+    """Lo stesso giudizio di `riconosci_file`, per un file gia' sotto uploads."""
+    return ext == 'pdf' and _testo_scarso(
+        ext, _intestazione(percorso, os.path.basename(percorso), ext))
+
+
 def riconosci_file(allegato: AllegatoEmail, ctx: ContestoMessaggio) -> FileRiconosciuto:
     """Salva l'allegato in una cartella temporanea e ne riconosce la destinazione.
 
@@ -140,15 +160,8 @@ def riconosci_file(allegato: AllegatoEmail, ctx: ContestoMessaggio) -> FileRicon
             f.write(allegato.dati)
         uso = ai_service.UsoIA()
 
-        try:
-            intestazione = ai_service.intestazione_documento(percorso, allegato.ext)
-        except Exception as e:
-            logger.warning("Intestazione di %s non leggibile: %s",
-                           allegato.filename, type(e).__name__)
-            intestazione = ''
-
-        scansionato = (allegato.ext == 'pdf'
-                       and len(intestazione.strip()) < _MIN_TESTO_PDF)
+        intestazione = _intestazione(percorso, allegato.filename, allegato.ext)
+        scansionato = _testo_scarso(allegato.ext, intestazione)
         pdf_path = None
         if scansionato:
             capacita, _ = ai_service.capacita_pdf(ctx.cfg_sistema,
@@ -410,8 +423,6 @@ def _voce_importato(filename, import_id, tipo, sid, did, motivo, esito):
 
 
 def _analizza_e_decidi(fr, ctx, cfg, usa_principale, uso_analisi, inventari_confermati):
-    import import_bp
-
     a, ric = fr.allegato, fr.riconoscimento
     sid, did = ric.struttura_id, ric.divisione_id
 
@@ -423,14 +434,8 @@ def _analizza_e_decidi(fr, ctx, cfg, usa_principale, uso_analisi, inventari_conf
     try:
         filepath, relativo, nome = _copia_in(fr, ctx, 'import', sid)
         import_id = _nuovo_record(fr, ctx, relativo, sid, did, 'processing')
-        timestamp = f"{int(time.time())}_{uuid.uuid4().hex[:8]}"
-        # Sincrono: le eccezioni dell'analisi (risposta troncata, testo troppo
-        # lungo...) segnano il record 'failed', e l'interruttore del
-        # principale viene ricontrollato come per l'import manuale.
-        import_bp._run_import_async(
-            current_app._get_current_object(), import_id, filepath, a.ext, a.filename,
-            nome, did, cfg, timestamp, ctx.mittente.id, None, ctx.uploads_path, sid,
-            uso=uso_analisi, origine='email', tipo_noto=ric.tipo)
+        _esegui_analisi(import_id, filepath, nome, a.ext, a.filename, sid, did, ctx, cfg,
+                        uso_analisi, ric.tipo)
     finally:
         coda_import.rilascia(sid)
 
@@ -440,14 +445,40 @@ def _analizza_e_decidi(fr, ctx, cfg, usa_principale, uso_analisi, inventari_conf
         # Provider della struttura, oppure analisi fermata prima di partire.
         _registra_riconoscimento(fr, ctx, import_id)
 
+    return _decidi(import_id, a.filename, a.ext, ric, ctx, cfg, fr.scansionato,
+                   inventari_confermati)
+
+
+def _esegui_analisi(import_id, filepath, nome, ext, filename, sid, did, ctx, cfg,
+                    uso_analisi, tipo) -> None:
+    """L'analisi di un record gia' 'processing', con lo slot gia' prenotato.
+
+    Sincrona: le eccezioni dell'analisi (risposta troncata, testo troppo
+    lungo...) segnano il record 'failed', e l'interruttore del principale
+    viene ricontrollato come per l'import manuale. Lo slot lo rilascia chi
+    l'ha prenotato.
+    """
+    import import_bp
+
+    timestamp = f"{int(time.time())}_{uuid.uuid4().hex[:8]}"
+    import_bp._run_import_async(
+        current_app._get_current_object(), import_id, filepath, ext, filename,
+        nome, did, cfg, timestamp, ctx.mittente.id, None, ctx.uploads_path, sid,
+        uso=uso_analisi, origine='email', tipo_noto=tipo)
+
+
+def _decidi(import_id, filename, ext, ric, ctx, cfg, scansionato,
+            inventari_confermati) -> VoceFile:
+    """Dopo l'analisi: conferma automatica, attesa dell'inventario o anteprima."""
     rec = query_one("SELECT * FROM import_history WHERE id = ?", (import_id,))
+    sid, did = rec['struttura_id'], rec['divisione_id']
     tipo = rec['tipo_import']
     if rec['stato'] == 'failed':
-        return VoceFile(a.filename, 'fallito', import_id=import_id, tipo=tipo,
+        return VoceFile(filename, 'fallito', import_id=import_id, tipo=tipo,
                         motivo=ric.motivo, nota=rec['errori_dettaglio'])
 
     pdf_non_verificato = (
-        a.ext == 'pdf' and fr.scansionato
+        ext == 'pdf' and scansionato
         and ai_service.capacita_pdf(cfg, cfg['model_email'], cfg['model_import'])[0]
         == ai_service.NON_VERIFICATO)
     anomalie = anomalie_bloccanti(rec, ric, pdf_non_verificato=pdf_non_verificato)
@@ -458,11 +489,11 @@ def _analizza_e_decidi(fr, ctx, cfg, usa_principale, uso_analisi, inventari_conf
         try:
             esito = conferma(rec, esecutore, uploads_path=ctx.uploads_path)
         except ImportNonEseguibile as e:
-            return VoceFile(a.filename, 'da_confermare', import_id=import_id, tipo=tipo,
+            return VoceFile(filename, 'da_confermare', import_id=import_id, tipo=tipo,
                             motivo=ric.motivo, anomalie=[str(e)])
         if tipo == 'inventario':
             inventari_confermati.add((sid, did))
-        return _voce_importato(a.filename, import_id, tipo, sid, did, ric.motivo, esito)
+        return _voce_importato(filename, import_id, tipo, sid, did, ric.motivo, esito)
 
     testi = [x.testo for x in anomalie]
 
@@ -476,11 +507,11 @@ def _analizza_e_decidi(fr, ctx, cfg, usa_principale, uso_analisi, inventari_conf
         execute("UPDATE import_history SET stato = 'pending', attesa_inventario_fino = ?, "
                 "errori_dettaglio = ? WHERE id = ?",
                 (fino.strftime('%Y-%m-%d %H:%M:%S'), nota, import_id))
-        return VoceFile(a.filename, 'in_attesa', import_id=import_id, tipo=tipo,
+        return VoceFile(filename, 'in_attesa', import_id=import_id, tipo=tipo,
                         motivo=ric.motivo, anomalie=testi, nota=nota)
 
     # 7. Resta in anteprima.
-    return VoceFile(a.filename, 'da_confermare', import_id=import_id, tipo=tipo,
+    return VoceFile(filename, 'da_confermare', import_id=import_id, tipo=tipo,
                     motivo=ric.motivo, anomalie=testi)
 
 
@@ -789,6 +820,7 @@ def segnala_assenti(voci, db_path, precedenti=()):
 MESSAGGIO_CODA_PIENA = "Analisi non avviata: troppe analisi in corso. Riprova."
 MESSAGGIO_ASSEGNATO = "Struttura assegnata: analisi da avviare."
 MESSAGGIO_AVVIO_FALLITO = "Analisi non avviata: errore all'avvio. Riprova."
+MESSAGGIO_SCEGLI_DIVISIONE = "Scegli la divisione dell'inventario prima di avviare l'analisi."
 
 
 def fermo_prima_dell_analisi(rec) -> bool:
@@ -875,39 +907,69 @@ def assegna_struttura(import_id: int, struttura_id: int, divisione_id: int | Non
         logger.warning("File di origine dell'import %s non rimosso", import_id)
 
 
+def _riserva_analisi(rec, config) -> tuple[dict | None, str | None]:
+    """Le regole comuni per far partire l'analisi di un import fermo.
+
+    Usata dal pulsante dell'anteprima (`avvia_analisi_email`) e dalla nuova
+    analisi chiesta da Telegram (`rianalizza`). Su (cfg, None) lo slot e'
+    prenotato e il record e' 'processing': lo slot lo rilascia il chiamante.
+    Su (None, motivo) il record non e' stato toccato; `motivo` e' None se
+    l'import non e' avviabile (non fermo, o avviato da altri nel frattempo),
+    altrimenti il testo da mostrare: divisione mancante, errore dell'IA della
+    struttura (interruttore del principale compreso) o MESSAGGIO_CODA_PIENA.
+    """
+    if not fermo_prima_dell_analisi(rec):
+        return None, None
+    # Un inventario e' una divisione: mai un'analisi con divisione_id NULL.
+    if rec['tipo_import'] == 'inventario' and rec['divisione_id'] is None:
+        return None, MESSAGGIO_SCEGLI_DIVISIONE
+
+    sid = rec['struttura_id']
+    cfg = ai_service.get_ai_config(struttura_id=sid, config=config)
+    ok, errore = ai_service.check_ai_configured(cfg_ia=cfg, uso='import')
+    if not ok:
+        return None, errore
+    if not coda_import.prenota(sid, config):
+        return None, MESSAGGIO_CODA_PIENA
+    try:
+        cur = execute("UPDATE import_history SET stato = 'processing', errori_dettaglio = NULL "
+                      "WHERE id = ? AND stato = 'pending'", (rec['id'],))
+    except Exception:
+        logger.exception("Analisi dell'import %s non avviata", rec['id'])
+        coda_import.rilascia(sid)
+        return None, MESSAGGIO_AVVIO_FALLITO
+    if cur.rowcount != 1:
+        coda_import.rilascia(sid)
+        return None, None
+    return cfg, None
+
+
 def avvia_analisi_email(app, import_id: int) -> bool:
     """Fa partire l'analisi di un import email fermo prima dell'analisi.
 
-    Solo gli import di `fermo_prima_dell_analisi`. Le stesse regole
-    dell'import manuale: IA della struttura configurata (interruttore del
-    principale compreso) e slot prenotato prima di partire. Su False il motivo
-    e' in `errori_dettaglio`. L'esito resta sempre in anteprima.
+    Solo gli import di `fermo_prima_dell_analisi`, e mai un inventario senza
+    divisione (va scelta prima, dal riquadro dell'anteprima o dal mittente su
+    Telegram). Le stesse regole dell'import manuale: IA della struttura
+    configurata (interruttore del principale compreso) e slot prenotato prima
+    di partire. Su False il motivo e' in `errori_dettaglio`, salvo la nota di
+    un inventario in attesa della divisione dal mittente, che resta. L'esito
+    resta sempre in anteprima.
     """
     import import_bp
 
     rec = query_one("SELECT * FROM import_history WHERE id = ?", (import_id,))
-    if not fermo_prima_dell_analisi(rec):
+    cfg, motivo = _riserva_analisi(rec, app.config['APP_CONFIG'])
+    if cfg is None:
+        # La nota di un inventario che aspetta la divisione dal mittente
+        # resta: e' quella che `applica_scelta` riconosce.
+        if motivo and not (motivo == MESSAGGIO_SCEGLI_DIVISIONE
+                           and rec['errori_dettaglio'] == NOTA_ATTESA_DIVISIONE):
+            execute("UPDATE import_history SET errori_dettaglio = ? WHERE id = ?",
+                    (motivo, import_id))
         return False
 
     sid = rec['struttura_id']
-    config = app.config['APP_CONFIG']
-    cfg = ai_service.get_ai_config(struttura_id=sid, config=config)
-    ok, errore = ai_service.check_ai_configured(cfg_ia=cfg, uso='import')
-    if not ok:
-        execute("UPDATE import_history SET errori_dettaglio = ? WHERE id = ?",
-                (errore, import_id))
-        return False
-    if not coda_import.prenota(sid, config):
-        execute("UPDATE import_history SET errori_dettaglio = ? WHERE id = ?",
-                (MESSAGGIO_CODA_PIENA, import_id))
-        return False
-
     try:
-        cur = execute("UPDATE import_history SET stato = 'processing', errori_dettaglio = NULL "
-                      "WHERE id = ? AND stato = 'pending'", (import_id,))
-        if cur.rowcount != 1:
-            coda_import.rilascia(sid)
-            return False
         uploads_path = app.config['UPLOADS_PATH']
         filepath = os.path.join(uploads_path, rec['filepath'])
         ext = rec['tipo_documento'] or allegati.estensione(rec['filename'])
@@ -928,6 +990,233 @@ def avvia_analisi_email(app, import_id: int) -> bool:
                 "WHERE id = ? AND stato = 'processing'", (MESSAGGIO_AVVIO_FALLITO, import_id))
         return False
     return True
+
+
+# ---------------------------------------------------------------------------
+# Scelta del mittente (Telegram, 3.1.0): struttura e divisione dai bottoni
+# ---------------------------------------------------------------------------
+
+SCADENZA_SCELTA = timedelta(hours=24)
+_SCELTA_NON_VALIDA = 'Scelta non più valida.'
+# Inventario la cui divisione e' arrivata dal mittente: fermo, da analizzare.
+_NOTA_DIVISIONE_SCELTA = "Divisione scelta dal mittente: analisi da avviare."
+
+
+class SceltaNonValida(ValueError):
+    """Il bottone non vale piu': import di altri, scaduto, gia' deciso, fuori perimetro."""
+
+
+def _non_valida():
+    return SceltaNonValida(_SCELTA_NON_VALIDA)
+
+
+def _adesso_utc(adesso):
+    """`adesso` come lo scrive il DB: UTC senza fuso."""
+    if adesso is None:
+        return datetime.now(timezone.utc).replace(tzinfo=None)
+    if adesso.tzinfo is not None:
+        return adesso.astimezone(timezone.utc).replace(tzinfo=None)
+    return adesso
+
+
+def _controlla_scelta(import_id, utente_id, struttura_id, adesso):
+    """Controlli 1-2: (record, divisioni attive della struttura scelta).
+
+    Il record e' un import Telegram dello stesso utente, non annullato, nato
+    da non piu' di SCADENZA_SCELTA; l'utente e' ancora un mittente ammesso e
+    la struttura e' nel suo perimetro di adesso. Solleva SceltaNonValida.
+    """
+    limite = (_adesso_utc(adesso) - SCADENZA_SCELTA).strftime(_FORMATO_DATA)
+    rec = query_one(
+        "SELECT * FROM import_history WHERE id = ? AND canale = 'telegram' "
+        "AND imported_by = ? AND annullato_il IS NULL AND created_at >= ?",
+        (import_id, utente_id, limite))
+    if rec is None:
+        raise _non_valida()
+
+    db_path = current_app.config['DATABASE_PATH']
+    conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        utente = conn.execute("SELECT email FROM utenti WHERE id = ?", (utente_id,)).fetchone()
+        mittente = trova_mittente(conn, utente['email']) if utente else None
+        if mittente is None or mittente.id != utente_id:
+            raise _non_valida()
+        strutture = perimetro(conn, mittente, email_monitor._struttura_unica(db_path))
+    finally:
+        conn.close()
+    candidata = next((s for s in strutture if s.id == struttura_id), None)
+    if candidata is None:
+        raise _non_valida()
+    return rec, list(candidata.divisioni)
+
+
+def _divisione_scelta(rec, divisioni, divisione_id):
+    """Controllo 4: la divisione da usare. Solleva SceltaNonValida.
+
+    Senza divisione si usa l'unica attiva della struttura; un inventario
+    senza divisione, se ce n'e' piu' d'una (o nessuna), non si accetta.
+    """
+    if divisione_id is None:
+        if len(divisioni) == 1:
+            return divisioni[0][0]
+        if rec['tipo_import'] == 'inventario':
+            raise _non_valida()
+        return None
+    if divisione_id not in {d for d, _ in divisioni}:
+        raise _non_valida()
+    return divisione_id
+
+
+def _in_attesa_divisione(rec):
+    """Inventario fermo da `elabora_allegati` (ramo 2b) in attesa della divisione."""
+    return (rec['struttura_id'] is not None and rec['divisione_id'] is None
+            and rec['stato'] == 'pending' and rec['errori_dettaglio'] == NOTA_ATTESA_DIVISIONE
+            and query_one("SELECT 1 FROM import_preview WHERE import_id = ? LIMIT 1",
+                          (rec['id'],)) is None)
+
+
+def _stato_scelta(rec, struttura_id, divisione_id):
+    """Controllo 3: 'assegna' (a), 'divisione' (b) o 'fatta' (c); se no SceltaNonValida."""
+    if rec['struttura_id'] is None:
+        return 'assegna'
+    if rec['struttura_id'] != struttura_id:
+        raise _non_valida()
+    if _in_attesa_divisione(rec):
+        return 'divisione'
+    ric = Riconoscimento.da_json(rec['riconoscimento'])
+    if (ric.scelta_mittente and ric.struttura_id == struttura_id
+            and ric.divisione_id == divisione_id and rec['divisione_id'] == divisione_id
+            and fermo_prima_dell_analisi(rec)):
+        # Callback riconsegnata (riavvio del bot): la scelta c'e' gia'.
+        return 'fatta'
+    raise _non_valida()
+
+
+def _riconoscimento_scelto(rec, struttura_id, divisione_id):
+    """Controllo 5: il riconoscimento salvato dopo la scelta del mittente."""
+    ric = Riconoscimento.da_json(rec['riconoscimento'])
+    ric.struttura_id, ric.divisione_id = struttura_id, divisione_id
+    ric.sicurezza_struttura = 'alta'
+    ric.sicurezza_divisione = 'alta' if divisione_id is not None else 'bassa'
+    ric.scelta_mittente = True
+    return ric.in_json()
+
+
+def divisioni_da_chiedere(import_id: int, utente_id: int, struttura_id: int, *,
+                          adesso: datetime | None = None) -> list[tuple[int, str]]:
+    """Le divisioni da offrire al mittente dopo la scelta della struttura.
+
+    Stessi controlli di `applica_scelta` (solleva SceltaNonValida). Lista
+    vuota se l'import non e' un inventario o la struttura ha al piu' una
+    divisione attiva: allora la divisione non si chiede.
+    """
+    rec, divisioni = _controlla_scelta(import_id, utente_id, struttura_id, adesso)
+    # Callback della struttura riconsegnata a scelta gia' applicata: niente
+    # da chiedere (con la divisione unica `applica_scelta` non fara' nulla).
+    gia_scelta = rec['divisione_id'] if rec['struttura_id'] == struttura_id else None
+    if _stato_scelta(rec, struttura_id, gia_scelta) == 'fatta':
+        return []
+    if rec['tipo_import'] != 'inventario' or len(divisioni) <= 1:
+        return []
+    return divisioni
+
+
+def applica_scelta(import_id: int, utente_id: int, struttura_id: int,
+                   divisione_id: int | None, *, adesso: datetime | None = None) -> None:
+    """Porta un import Telegram nella struttura e divisione scelte dal mittente.
+
+    Import da assegnare: come l'assegnazione del superadmin (file spostato,
+    log). Inventario in attesa della divisione: la divisione nel record. La
+    stessa scelta ripetuta su un import ancora fermo non fa nulla. Il
+    riconoscimento salvato diventa quello scelto, `scelta_mittente` vero: la
+    `rianalizza` che segue puo' confermare da sola. Solleva SceltaNonValida.
+    """
+    from models import transazione
+
+    rec, divisioni = _controlla_scelta(import_id, utente_id, struttura_id, adesso)
+    divisione_id = _divisione_scelta(rec, divisioni, divisione_id)
+    stato = _stato_scelta(rec, struttura_id, divisione_id)
+    if stato == 'fatta':
+        return
+
+    if stato == 'assegna':
+        try:
+            assegna_struttura(import_id, struttura_id, divisione_id, attore_id=utente_id)
+        except AssegnazioneRifiutata:
+            raise _non_valida() from None
+        # Seconda scrittura: un arresto qui lascia l'import assegnato e senza
+        # `scelta_mittente`, cioe' al superadmin, come uno assegnato da lui.
+        execute("UPDATE import_history SET riconoscimento = ? "
+                "WHERE id = ? AND struttura_id = ?",
+                (_riconoscimento_scelto(rec, struttura_id, divisione_id), import_id,
+                 struttura_id))
+        return
+
+    # 'divisione': record, riconoscimento e log insieme.
+    nome_d = next(n for d, n in divisioni if d == divisione_id)
+    with transazione():
+        cur = execute(
+            "UPDATE import_history SET divisione_id = ?, errori_dettaglio = ?, "
+            "riconoscimento = ? WHERE id = ? AND struttura_id = ? AND divisione_id IS NULL "
+            "AND stato = 'pending' AND errori_dettaglio = ?",
+            (divisione_id, _NOTA_DIVISIONE_SCELTA,
+             _riconoscimento_scelto(rec, struttura_id, divisione_id), import_id,
+             struttura_id, NOTA_ATTESA_DIVISIONE))
+        if cur.rowcount != 1:
+            raise _non_valida()
+        log_attivita(utente_id, 'import_assegnato', 'import_history', import_id,
+                     f"{rec['filename']}: divisione {nome_d} scelta dal mittente",
+                     struttura_id=struttura_id)
+
+
+def rianalizza(import_id: int, ctx: ContestoMessaggio) -> VoceFile:
+    """L'analisi di un import fermo dopo la scelta del mittente, poi l'esito.
+
+    Le regole di avvio sono quelle del pulsante dell'anteprima
+    (`_riserva_analisi`); la decisione dopo l'analisi e' quella di un file
+    appena arrivato (`_decidi`): con struttura e divisione scelte e nessuna
+    anomalia l'import si conferma da solo. IA della struttura non pronta =>
+    voce 'da_confermare' con il motivo, record invariato. Solleva CodaPiena
+    (record ancora fermo) e SceltaNonValida (import non piu' fermo, o non
+    scelto da `ctx.mittente`).
+    """
+    rec = query_one("SELECT * FROM import_history WHERE id = ?", (import_id,))
+    if rec is None or rec['imported_by'] != ctx.mittente.id:
+        raise _non_valida()
+    ric = Riconoscimento.da_json(rec['riconoscimento'])
+    if not ric.scelta_mittente or not fermo_prima_dell_analisi(rec):
+        raise _non_valida()
+
+    filename, sid, did = rec['filename'], rec['struttura_id'], rec['divisione_id']
+    cfg, motivo = _riserva_analisi(rec, ctx.app_config)
+    if cfg is None:
+        if motivo == MESSAGGIO_CODA_PIENA:
+            raise CodaPiena(f"Nessuno slot di analisi libero per {filename}")
+        if motivo is None:
+            raise _non_valida()
+        nome_s, nome_d = _nomi(sid, did)
+        return VoceFile(filename, 'da_confermare', import_id=import_id,
+                        tipo=rec['tipo_import'], struttura_nome=nome_s, divisione_nome=nome_d,
+                        motivo=ric.motivo, nota=motivo, hash_sha256=rec['hash_sha256'],
+                        scelta_mittente=True)
+
+    filepath = os.path.join(ctx.uploads_path, rec['filepath'])
+    ext = rec['tipo_documento'] or allegati.estensione(filename)
+    try:
+        # Con il principale l'analisi ha la sua riga d'uso: il riconoscimento
+        # e' gia' stato registrato quando il file e' arrivato.
+        _esegui_analisi(import_id, filepath, os.path.basename(filepath), ext, filename,
+                        sid, did, ctx, cfg, ai_service.UsoIA(), ric.tipo)
+    finally:
+        coda_import.rilascia(sid)
+
+    voce = _decidi(import_id, filename, ext, ric, ctx, cfg, _scansionato(filepath, ext),
+                   set())
+    voce.hash_sha256 = rec['hash_sha256']
+    voce.scelta_mittente = True
+    segnala_assenti([voce], ctx.db_path)
+    return voce
 
 
 # ---------------------------------------------------------------------------
