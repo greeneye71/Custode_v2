@@ -698,6 +698,8 @@ MedInventory utilizza un provider AI cloud (Anthropic Claude, Google Gemini o Op
 6. **Selezione** - L'utente seleziona quali elementi importare
 7. **Esecuzione** - Gli elementi selezionati vengono inseriti/aggiornati nel database
 
+**Apparecchi non presenti nell'inventario (dalla 3.0.3).** Se la divisione dell'inventario ha già apparecchi, l'anteprima mostra quelli attivi che nessuna riga del file abbina, in tre gruppi: *non trovati*; *matricola simile* (uguale a meno di maiuscole e separatori, oppure diversa di un solo carattere, rispetto a una riga del file che creerebbe un apparecchio nuovo: probabile errore di lettura o doppione); *senza matricola* (non confrontabili). Se nessun apparecchio della divisione viene trovato, un avviso segnala che la divisione potrebbe essere sbagliata. È solo una segnalazione: **nessun apparecchio viene dismesso**, ognuno ha il link alla propria scheda per dismetterlo a mano. Dopo la conferma, se l'elenco non è vuoto, si torna all'anteprima sull'elenco invece che alla lista degli apparecchi.
+
 ### 8.2 Parsing verbali email (Claude Haiku)
 
 **Flusso automatico:**
@@ -752,6 +754,8 @@ Dalla versione 3.0.0 la posta funziona anche con più strutture: chi è autorizz
 **Verifiche in attesa dell'inventario.** Se una verifica ha come unica anomalia le matricole non ancora presenti, resta in attesa fino a 24 ore: se nel frattempo arriva l'inventario della stessa struttura e divisione, viene ripresa e confermata; scaduto il tempo resta in anteprima.
 
 **Riepilogo e conferme.** I superadmin (e gli indirizzi in `email_import_notifiche` della configurazione di sistema) ricevono un riepilogo per ogni messaggio ricevuto e uno per ogni attesa risolta. Il mittente riceve una breve conferma con nome file ed esito, senza motivi, anomalie o dati di altre strutture.
+
+**Apparecchi non presenti nell'inventario (dalla 3.0.3).** Per ogni inventario analizzato, il riepilogo ai superadmin e la conferma al mittente elencano gli apparecchi attivi della divisione che l'inventario non contiene (stessi tre gruppi dell'import manuale, al massimo 50 per gruppo). Più inventari della stessa divisione nello stesso messaggio danno un solo elenco, calcolato su tutti. Nessun apparecchio viene dismesso e la conferma automatica non si ferma: decide l'utente, dalla scheda dell'apparecchio. Al mittente l'elenco arriva perché riguarda solo la divisione per cui ha mandato il file.
 
 **Annullamento.** Un import confermato in automatico può essere annullato entro 7 giorni dalla pagina dell'import, da un superadmin o dall'admin di quella struttura, dopo una pagina di conferma. Vengono rimosse solo le righe inserite da quell'import. L'annullamento è bloccato, con l'elenco dei motivi, se quelle righe sono state modificate, se un apparecchio creato dall'import ha manutenzioni o verifiche registrate fuori da quell'import, o se gli è stato aggiunto un qualunque documento o accessorio dopo l'import. Gli aggiornamenti ad apparecchi già esistenti non si annullano.
 
@@ -1581,5 +1585,5 @@ venv\Scripts\python seed.py
 
 ---
 
-*Documentazione MedInventory v3.0.2*
+*Documentazione MedInventory v3.0.3*
 *Studio Bergamaschi*

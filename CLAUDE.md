@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**MedInventory v3.0.2** (Custode_v2) — Italian-language web application for managing medical devices (*apparecchi elettromedicali*) in healthcare facilities. Multi-tenant: one deployment hosts several *strutture* (facilities), each with its own divisions, users, data and AI configuration. Built for Windows LAN deployment by Studio Bergamaschi.
+**MedInventory v3.0.3** (Custode_v2) — Italian-language web application for managing medical devices (*apparecchi elettromedicali*) in healthcare facilities. Multi-tenant: one deployment hosts several *strutture* (facilities), each with its own divisions, users, data and AI configuration. Built for Windows LAN deployment by Studio Bergamaschi.
 
 **Stack:** Flask 3.x + SQLite3 + HTMX + Bootstrap 5 + AI (Anthropic Claude / Google Gemini / OpenAI / Ollama / LM Studio)
 
@@ -157,7 +157,8 @@ not be able to widen it.
 | `riconoscimento_struttura.py` | One AI call per file with the system configuration: struttura, divisione, confidence and document type; the code never trusts the answer (wrong ids, out of perimeter, bad types => `bassa`). Flask-free |
 | `import_esecuzione.py` | Import execution shared by the manual preview and the email flow (inserts, matching, `import_id` on inserted rows) |
 | `conferma_automatica.py` | Decides whether an import can be confirmed without a human: `anomalie_bloccanti()` lists the Italian reasons that block it |
-| `riepilogo_import_email.py` | Builds the summary mail to superadmins (+ `email_import_notifiche`) and the short confirmation to the sender; the sender never sees reasons, anomalies or other facilities. Flask-free |
+| `riepilogo_import_email.py` | Builds the summary mail to superadmins (+ `email_import_notifiche`) and the short confirmation to the sender; the sender never sees reasons, anomalies or other facilities — only exception, the devices of their own division missing from an inventory (3.0.3). Flask-free |
+| `inventario_assenti.py` | 3.0.3: active devices of the import's division that no inventory row matched (not found, no serial, serial one edit away = likely misread). Report only, never writes; shown in the email summaries, the manual preview and, later, the bot. Flask-free |
 | `annulla_import.py` | Undo of an automatic import within 7 days, by a superadmin or the admin of that struttura: deletes only the rows with that `import_id`, blocked with the list of reasons if they were modified or referenced (any document or accessorio added to a device it created blocks it). Flask-free |
 | `schema_import_email.py` | DDL of the 3.0.0 columns and their indexes (`COLONNE_IMPORT_EMAIL`, `DDL_INDICI_IMPORT_EMAIL`), shared by `models.apply_schema_updates()` and `migrate.py`. Flask-free |
 | `scheduler.py` | Background daemon: email checks, session cleanup, auto-backups, deadline digests, scheduled PDF reports, nightly diagnosis (from 02:00, mail to superadmins only on new or changed errors) |

@@ -6,6 +6,22 @@ Versioning basato su [Semantic Versioning](https://semver.org/lang/it/).
 
 ---
 
+## [3.0.3] - 2026-12-03
+
+### Aggiunto
+- Apparecchi non presenti nell'inventario. Dopo l'analisi di un inventario,
+  gli apparecchi attivi della divisione che nessuna riga abbina vengono
+  segnalati in tre gruppi: non trovati, matricola simile (probabile
+  errore di lettura) e senza matricola; con nessun apparecchio trovato, un
+  avviso dice che la divisione potrebbe essere sbagliata. La segnalazione
+  compare nel riepilogo ai superadmin e nella conferma al mittente degli import
+  da email, e nell'anteprima dell'import manuale, dove si torna dopo la
+  conferma se l'elenco non e' vuoto. Nessun apparecchio viene dismesso e la
+  conferma automatica non cambia. Nuovo modulo `inventario_assenti.py`,
+  nessuna modifica allo schema.
+
+---
+
 ## [3.0.2] - 2026-12-03
 
 ### Modificato
