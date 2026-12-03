@@ -174,14 +174,8 @@ def _segna_letta(mail, msg_id, account):
         logger.warning(f"Impossibile segnare come letta l'email {msg_id} di {account}: {e}")
 
 
-def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, account, app_config=None, struttura_id=None, uploads_rel='email'):
-    """Process a single email message: extract PDF attachments and analyze.
-
-    `cfg_ia` e' la configurazione AI gia' risolta dal giro di casella.
-    """
-    import sqlite3
-    import ai_service
-
+def _scarica_messaggio(mail, msg_id):
+    """Il messaggio `msg_id` senza segnarlo come letto. Solleva se il FETCH fallisce."""
     # BODY.PEEK[] non tocca il flag \Seen: e' chi chiama a segnare il
     # messaggio come letto, e solo se l'elaborazione e' arrivata in fondo.
     status, data = mail.fetch(msg_id, '(BODY.PEEK[])')
@@ -195,6 +189,18 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
 
     raw_email = data[0][1]
     msg = email.message_from_bytes(raw_email)
+    return msg
+
+
+def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, account, app_config=None, struttura_id=None, uploads_rel='email'):
+    """Process a single email message: extract PDF attachments and analyze.
+
+    `cfg_ia` e' la configurazione AI gia' risolta dal giro di casella.
+    """
+    import sqlite3
+    import ai_service
+
+    msg = _scarica_messaggio(mail, msg_id)
 
     subject = _decode_header(msg['Subject']) or '(nessun oggetto)'
     sender = _decode_header(msg['From']) or '(sconosciuto)'
@@ -409,93 +415,12 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
             else:
                 # Branch manutenzioni — il documento può contenere più interventi
                 tipo_import_value = 'verbale_email'
-                parsed_items, ai_response = ai_service.analizza_testo_o_pdf(
-                    ai_service.parse_verbale_with_ai,
-                    ai_service.parse_verbale_from_pdf_document,
-                    pdf_text, pdf_path, scanned_pdf, cfg_ia, ai_model, uso=uso)
-
-                imported_count = 0
-                last_apparecchio_id = None
-                righe_preview = []
-
-                # Copy PDF to verbali folder for attachment to manutenzioni
-                from models import upload_subdir as _upload_subdir
-                _uploads_base = os.path.normpath(
-                    os.path.join(os.path.dirname(os.path.abspath(db_path)), '..', 'uploads')
-                )
-                verbali_dir, verbale_rel_prefix = _upload_subdir(
-                    'verbali', struttura_id,
-                    uploads_base=_uploads_base,
-                    single_struttura=(app_config or {}).get('single_struttura', False)
-                )
-                verbale_name = f"{int(datetime.now().timestamp())}_{uuid.uuid4().hex[:8]}_{safe_base}"
-                verbale_dest = os.path.join(verbali_dir, verbale_name)
-                import shutil
-                shutil.copy2(pdf_path, verbale_dest)
-                verbale_rel_path = f"{verbale_rel_prefix}/{verbale_name}"
-
-                conn = sqlite3.connect(db_path, timeout=10)
-                conn.row_factory = sqlite3.Row
-                conn.execute("PRAGMA foreign_keys = ON")
-                try:
-                    for parsed_data in parsed_items:
-                        matricola = (parsed_data.get('matricola') or '').strip()
-                        apparecchio_id = _find_apparecchio(
-                            conn, matricola, divisione_id, struttura_id=struttura_id,
-                            modello=parsed_data.get('modello'), marca=parsed_data.get('marca'))
-
-                        if apparecchio_id:
-                            last_apparecchio_id = apparecchio_id
-                        else:
-                            righe_preview.append(_riga_preview(
-                                parsed_data, None, False,
-                                'Apparecchio non individuato dalla matricola'))
-                            continue
-                        # M14: stessa validazione del form e dell'import
-                        # manuale; una riga incoerente resta in revisione.
-                        puliti, errori = valida_manutenzione(parsed_data)
-                        if errori:
-                            righe_preview.append(_riga_preview(
-                                parsed_data, apparecchio_id, False,
-                                messaggio_errori(errori)))
-                            continue
-                        try:
-                            tipo_m = puliti['tipo']
-                            conn.execute(
-                                """INSERT INTO manutenzioni
-                                   (apparecchio_id, tipo, data_intervento, prossima_scadenza,
-                                    periodicita_giorni, tecnico_ditta, descrizione, esito, costo,
-                                    verbale_path)
-                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                                (
-                                    apparecchio_id,
-                                    tipo_m,
-                                    puliti['data_intervento'],
-                                    puliti['prossima_scadenza'],
-                                    puliti['periodicita_giorni'],
-                                    parsed_data.get('tecnico_ditta'),
-                                    parsed_data.get('descrizione'),
-                                    parsed_data.get('esito'),
-                                    puliti['costo'],
-                                    verbale_rel_path
-                                )
-                            )
-                            imported_count += 1
-                            righe_preview.append(_riga_preview(parsed_data, apparecchio_id, True))
-                            logger.info(f"Auto-importata manutenzione per apparecchio {matricola} con verbale allegato")
-                        except Exception as e:
-                            logger.error(f"Errore auto-import manutenzione {matricola}: {e}")
-                            righe_preview.append(_riga_preview(
-                                parsed_data, apparecchio_id, False,
-                                f"Errore in fase di inserimento: {e}"))
-                    conn.commit()
-                finally:
-                    conn.close()
-
-                apparecchio_id = last_apparecchio_id
+                (parsed_items, ai_response, righe_preview, righe_imp,
+                 apparecchio_id) = _inserisci_verbale_pdf(
+                    pdf_path, safe_base, pdf_text, scanned_pdf, cfg_ia, ai_model, uso,
+                    divisione_id, struttura_id, db_path, app_config)
                 parsed_data_str = json.dumps(parsed_items)
                 totale = len(parsed_items)
-                righe_imp = imported_count
 
             # Save import record.
             # 'completed' solo se *ogni* elemento estratto e' stato importato:
@@ -539,6 +464,104 @@ def _process_email(mail, msg_id, divisione_id, cfg_ia, uploads_dir, db_path, acc
         # 'failed' per lo stesso allegato. Anche un'analisi fallita dopo aver
         # chiamato il modello e' stata pagata.
         _registra_uso_email(cfg_ia, uso, import_id, pdf_path, struttura_id, db_path)
+
+
+def _inserisci_verbale_pdf(pdf_path, safe_base, pdf_text, scanned_pdf, cfg_ia, ai_model,
+                           uso, divisione_id, struttura_id, db_path, app_config):
+    """Analizza un verbale PDF e inserisce le manutenzioni degli apparecchi trovati.
+
+    Il PDF viene copiato fra i verbali e allegato a ogni manutenzione inserita;
+    le righe senza apparecchio, o non valide, restano `pending` con la nota.
+    Restituisce (parsed_items, ai_response, righe_preview, importati,
+    ultimo_apparecchio_id).
+    """
+    import sqlite3
+    import ai_service
+
+    parsed_items, ai_response = ai_service.analizza_testo_o_pdf(
+        ai_service.parse_verbale_with_ai,
+        ai_service.parse_verbale_from_pdf_document,
+        pdf_text, pdf_path, scanned_pdf, cfg_ia, ai_model, uso=uso)
+
+    imported_count = 0
+    last_apparecchio_id = None
+    righe_preview = []
+
+    # Copy PDF to verbali folder for attachment to manutenzioni
+    from models import upload_subdir as _upload_subdir
+    _uploads_base = os.path.normpath(
+        os.path.join(os.path.dirname(os.path.abspath(db_path)), '..', 'uploads')
+    )
+    verbali_dir, verbale_rel_prefix = _upload_subdir(
+        'verbali', struttura_id,
+        uploads_base=_uploads_base,
+        single_struttura=(app_config or {}).get('single_struttura', False)
+    )
+    verbale_name = f"{int(datetime.now().timestamp())}_{uuid.uuid4().hex[:8]}_{safe_base}"
+    verbale_dest = os.path.join(verbali_dir, verbale_name)
+    import shutil
+    shutil.copy2(pdf_path, verbale_dest)
+    verbale_rel_path = f"{verbale_rel_prefix}/{verbale_name}"
+
+    conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        for parsed_data in parsed_items:
+            matricola = (parsed_data.get('matricola') or '').strip()
+            apparecchio_id = _find_apparecchio(
+                conn, matricola, divisione_id, struttura_id=struttura_id,
+                modello=parsed_data.get('modello'), marca=parsed_data.get('marca'))
+
+            if apparecchio_id:
+                last_apparecchio_id = apparecchio_id
+            else:
+                righe_preview.append(_riga_preview(
+                    parsed_data, None, False,
+                    'Apparecchio non individuato dalla matricola'))
+                continue
+            # M14: stessa validazione del form e dell'import
+            # manuale; una riga incoerente resta in revisione.
+            puliti, errori = valida_manutenzione(parsed_data)
+            if errori:
+                righe_preview.append(_riga_preview(
+                    parsed_data, apparecchio_id, False,
+                    messaggio_errori(errori)))
+                continue
+            try:
+                tipo_m = puliti['tipo']
+                conn.execute(
+                    """INSERT INTO manutenzioni
+                       (apparecchio_id, tipo, data_intervento, prossima_scadenza,
+                        periodicita_giorni, tecnico_ditta, descrizione, esito, costo,
+                        verbale_path)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        apparecchio_id,
+                        tipo_m,
+                        puliti['data_intervento'],
+                        puliti['prossima_scadenza'],
+                        puliti['periodicita_giorni'],
+                        parsed_data.get('tecnico_ditta'),
+                        parsed_data.get('descrizione'),
+                        parsed_data.get('esito'),
+                        puliti['costo'],
+                        verbale_rel_path
+                    )
+                )
+                imported_count += 1
+                righe_preview.append(_riga_preview(parsed_data, apparecchio_id, True))
+                logger.info(f"Auto-importata manutenzione per apparecchio {matricola} con verbale allegato")
+            except Exception as e:
+                logger.error(f"Errore auto-import manutenzione {matricola}: {e}")
+                righe_preview.append(_riga_preview(
+                    parsed_data, apparecchio_id, False,
+                    f"Errore in fase di inserimento: {e}"))
+        conn.commit()
+    finally:
+        conn.close()
+
+    return parsed_items, ai_response, righe_preview, imported_count, last_apparecchio_id
 
 
 def _registra_uso_email(cfg_ia, uso, import_id, pdf_path, struttura_id, db_path):
@@ -643,12 +666,15 @@ def _errori_con_avviso(errore_coda, avviso):
 def _save_email_import(db_path, divisione_id, filename, filepath, email_from, email_subject,
                        tipo_import_value='verbale_email', stato='pending', ai_prompt=None,
                        ai_response=None, parsed_data=None, apparecchio_id=None, errori=None,
-                       totale_righe=1, righe_importate=None, struttura_id=None, righe=None):
+                       totale_righe=1, righe_importate=None, struttura_id=None, righe=None,
+                       imported_by=None, hash_sha256=None, riconoscimento=None):
     """Salva il record di import e una riga import_preview per ogni elemento.
 
     Le righe sono l'unico posto in cui un elemento non importato resta
     raggiungibile: senza di esse la revisione manuale vedeva solo il primo
     intervento del PDF e gli altri erano leggibili solo nel JSON grezzo.
+    `imported_by`, `hash_sha256` e `riconoscimento` (JSON) servono al flusso
+    automatico della 3.0.0; il vecchio flusso li lascia NULL.
     Restituisce l'id del record creato.
     """
     if righe_importate is None:
@@ -660,14 +686,15 @@ def _save_email_import(db_path, divisione_id, filename, filepath, email_from, em
             """INSERT INTO import_history
                (tipo_import, filename, filepath, divisione_id, struttura_id,
                 email_from, email_subject,
-                totale_righe, righe_importate, stato, ai_prompt, ai_response, errori_dettaglio)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                totale_righe, righe_importate, stato, ai_prompt, ai_response, errori_dettaglio,
+                imported_by, hash_sha256, riconoscimento)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 tipo_import_value, filename, filepath, divisione_id, struttura_id,
                 email_from, email_subject,
                 totale_righe, righe_importate,
                 stato, ai_prompt, ai_response,
-                errori
+                errori, imported_by, hash_sha256, riconoscimento
             )
         )
         import_id = cur.lastrowid
