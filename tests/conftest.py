@@ -21,6 +21,16 @@ if getattr(_modulo_app, '_check_version_update_originale', None) is None:
     _modulo_app._check_version_update_originale = _modulo_app.check_version_update
 
 
+@pytest.fixture(autouse=True)
+def _senza_token_telegram(monkeypatch):
+    """Nessun bot Telegram reale durante i test.
+
+    Se sulla macchina dello sviluppatore c'e' MEDINVENTORY_TELEGRAM_TOKEN, un
+    test che avvia lo scheduler farebbe partire il bot vero contro Telegram.
+    """
+    monkeypatch.delenv('MEDINVENTORY_TELEGRAM_TOKEN', raising=False)
+
+
 @pytest.fixture
 def app(tmp_path):
     os.makedirs(tmp_path / 'data', exist_ok=True)

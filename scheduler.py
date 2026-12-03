@@ -659,6 +659,14 @@ def init_scheduler(app):
 
     _scheduler = BackgroundScheduler(app)
     _scheduler.start()
+    # Il bot Telegram vive e muore con lo scheduler: stessa condizione di
+    # avvio (deve_avviare_scheduler), quindi con il reloader solo nel figlio.
+    # Senza MEDINVENTORY_TELEGRAM_TOKEN non parte nessun thread.
+    try:
+        import telegram_bot
+        telegram_bot.avvia(app)
+    except Exception as e:
+        logger.error(f"Bot Telegram non avviato ({type(e).__name__})")
     return _scheduler
 
 
@@ -668,3 +676,8 @@ def stop_scheduler():
     if _scheduler:
         _scheduler.stop()
         _scheduler = None
+    try:
+        import telegram_bot
+        telegram_bot.ferma()
+    except Exception as e:
+        logger.error(f"Bot Telegram non fermato ({type(e).__name__})")

@@ -698,8 +698,15 @@ def _pagina_account(codice=None, scade_alle=None):
     ammesso = _account_telegram_ammesso()
     stato_tg = (telegram_collegamento.stato(get_db(), g.user['id'])
                 if ammesso else {'collegato': False, 'collegato_il': None})
+    bot_username = None
+    if ammesso:
+        import telegram_bot
+        stato_bot = telegram_bot.stato()
+        if stato_bot['stato'] == 'attivo':
+            bot_username = stato_bot['username']
     return render_template('account.html', telegram_ammesso=ammesso,
-                           telegram=stato_tg, codice=codice, scade_alle=scade_alle)
+                           telegram=stato_tg, codice=codice, scade_alle=scade_alle,
+                           bot_username=bot_username)
 
 
 @auth_bp.route('/account')

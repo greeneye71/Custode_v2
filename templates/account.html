@@ -39,13 +39,16 @@
                 </form>
                 {% else %}
                 <p class="text-muted">Telegram non collegato.</p>
+                {% if bot_username %}
+                <p>Il bot di Custode su Telegram è <a href="https://t.me/{{ bot_username }}" target="_blank" rel="noopener">@{{ bot_username }}</a>.</p>
+                {% endif %}
                 {% endif %}
 
                 {% if codice %}
                 <div class="alert alert-success mt-3">
                     <div class="small">Il tuo codice di collegamento (valido fino alle {{ scade_alle }}, una volta sola):</div>
                     <div class="display-6 fw-bold font-monospace my-2">{{ codice }}</div>
-                    <div class="small">Apri il bot di Custode su Telegram e scrivi /collega seguito dal codice.
+                    <div class="small">Apri {% if bot_username %}@{{ bot_username }}{% else %}il bot di Custode{% endif %} su Telegram e scrivi /collega seguito dal codice.
                         Il codice non verrà mostrato di nuovo.</div>
                 </div>
                 {% endif %}
