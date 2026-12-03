@@ -15,6 +15,7 @@
             &middot; {{ trovati }} con apparecchio trovato, {{ nuovi }} da associare
             {% endif %}
             {% if import_rec.conferma_automatica %}<span class="badge bg-info text-dark ms-1">Automatico</span>{% endif %}
+            {% if import_rec.canale == 'telegram' %}<span class="badge bg-primary ms-1">Telegram</span>{% endif %}
             {% if import_rec.annullato_il %}<span class="badge bg-dark ms-1">Annullato</span>{% endif %}
         </p>
         {% if import_rec.email_from %}

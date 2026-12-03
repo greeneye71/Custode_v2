@@ -57,6 +57,7 @@ class RiepilogoMessaggio:
     ricevuto_il: str
     voci: list[VoceFile]
     rifiutato: bool = False
+    canale: str | None = None
 
 
 def _riga(valore):
@@ -82,11 +83,12 @@ def componi_riepilogo(r):
     else:
         importati = sum(1 for v in r.voci if v.esito == 'importato')
         da_confermare = sum(1 for v in r.voci if v.esito == 'da_confermare')
-        oggetto = (f"[Custode] Import da email: {importati} importati, "
+        origine = 'Telegram' if r.canale == 'telegram' else 'email'
+        oggetto = (f"[Custode] Import da {origine}: {importati} importati, "
                    f"{da_confermare} da confermare")
 
     righe = [f"Mittente: {_riga(r.mittente_nome) + ' ' if r.mittente_nome else ''}<{mittente}>",
-             f"Oggetto: {_riga(r.oggetto)}",
+             'Canale: Telegram' if r.canale == 'telegram' else f"Oggetto: {_riga(r.oggetto)}",
              f"Ricevuta il: {_riga(r.ricevuto_il)}"]
     if r.rifiutato:
         righe += ['', "Il mittente non è autorizzato: nessun file è stato elaborato "
@@ -100,6 +102,8 @@ def componi_riepilogo(r):
             if v.divisione_nome:
                 dest += f" / {_riga(v.divisione_nome)}"
             righe.append(f"  Destinazione: {dest}")
+            if v.scelta_mittente:
+                righe.append("  Destinazione scelta dal tecnico")
         if v.motivo:
             righe.append(f"  Motivo: {v.motivo}")
         elenco = _conteggi(v.conteggi)

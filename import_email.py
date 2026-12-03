@@ -1060,7 +1060,8 @@ def controlla_attese(app_config: dict, adesso: datetime | None = None) -> list[R
             mittente = trova_mittente(conn, rec['email_from'])
             r = RiepilogoMessaggio(
                 rec['email_from'] or '', (mittente.nome or None) if mittente else None,
-                rec['email_subject'] or '(nessun oggetto)', rec['created_at'] or '', [voce])
+                rec['email_subject'] or '(nessun oggetto)', rec['created_at'] or '', [voce],
+                canale=rec['canale'])
             invia_riepiloghi(app_config, conn, r, None)
             riepiloghi.append(r)
     finally:

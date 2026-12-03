@@ -157,12 +157,12 @@ def _una_riga(valore):
     return ' '.join(str(valore or '').split())
 
 
-def _descrivi(app):
+def _descrivi(app, con_link=True):
     testo = f"{_una_riga(app.marca)} {_una_riga(app.modello)}".strip()
     testo += f", matricola {_una_riga(app.matricola) or '(nessuna)'}"
     if app.ubicazione:
         testo += f", {_una_riga(app.ubicazione)}"
-    return f"{testo} — /apparecchi/{int(app.id)}"
+    return f"{testo} — /apparecchi/{int(app.id)}" if con_link else testo
 
 
 def _gruppo(titolo, voci, limite):
@@ -175,18 +175,25 @@ def _gruppo(titolo, voci, limite):
     return righe
 
 
-def righe_testo(assenti: Assenti, limite: int = LIMITE_RIGHE_MAIL) -> list:
-    """Le righe della segnalazione per una mail di testo."""
+def righe_testo(assenti: Assenti, limite: int = LIMITE_RIGHE_MAIL,
+                con_link: bool = True) -> list:
+    """Le righe della segnalazione per una mail di testo.
+
+    `con_link=False` toglie il percorso interno (per i canali senza pagine).
+    """
+    def descr(a):
+        return _descrivi(a, con_link)
+
     righe = []
     if assenti.divisione_sbagliata:
         righe.append("  Attenzione: nessun apparecchio della divisione è stato trovato "
                      "nell'inventario. La divisione potrebbe essere sbagliata.")
     righe += _gruppo("Non trovati",
-                     [_descrivi(a) for a in assenti.non_trovati], limite)
+                     [descr(a) for a in assenti.non_trovati], limite)
     righe += _gruppo("Matricola simile a una riga del file (possibile errore di lettura o doppione)",
-                     [f"{_descrivi(q.apparecchio)}; nel file: "
+                     [f"{descr(q.apparecchio)}; nel file: "
                       f"{_una_riga(q.matricola_inventario)}"
                       for q in assenti.quasi_uguali], limite)
     righe += _gruppo("Senza matricola (non confrontabili)",
-                     [_descrivi(a) for a in assenti.senza_matricola], limite)
+                     [descr(a) for a in assenti.senza_matricola], limite)
     return righe

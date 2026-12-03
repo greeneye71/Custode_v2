@@ -195,3 +195,9 @@ def test_righe_testo_gruppi_e_avviso():
     assert testo.index('Attenzione') < testo.index('Non trovati') \
         < testo.index('Matricola simile') < testo.index('Senza matricola')
     assert 'nel file: SN8' in testo
+
+
+def test_righe_testo_senza_link():
+    righe = righe_testo(Assenti(non_trovati=[_app(1)]), con_link=False)
+    assert not any('/apparecchi/' in r for r in righe)
+    assert any('Acme' in r and 'SN1' in r for r in righe)

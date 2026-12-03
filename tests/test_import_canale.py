@@ -234,3 +234,40 @@ def test_scelta_mittente_round_trip():
     assert Riconoscimento.da_json('{"scelta_mittente": 1}').scelta_mittente is False
     assert Riconoscimento.da_json(Riconoscimento(
         1, 2, 'alta', 'alta', 'inventario', 'm', {}).in_json()).scelta_mittente is False
+
+
+# --- Riepilogo e anteprima con il canale (Task 3) ---------------------------
+
+from test_attesa_inventario import (  # noqa: E402
+    _attesa, _inventario, _lancia, amb as amb_attesa)
+
+
+def test_controlla_attese_porta_il_canale(app, amb_attesa, monkeypatch):
+    import import_email
+    from models import execute
+    from riepilogo_import_email import componi_riepilogo
+    raccolti = []
+    monkeypatch.setattr(import_email, 'invia_riepiloghi',
+                        lambda config, conn, r, indirizzo: raccolti.append(r))
+    iid = _attesa(app, amb_attesa)
+    with app.app_context():
+        execute("UPDATE import_history SET canale = 'telegram' WHERE id = ?", (iid,))
+    _inventario(app, amb_attesa)
+    riepiloghi = _lancia(app, amb_attesa, 1)
+    assert riepiloghi[0].canale == 'telegram' and raccolti[0].canale == 'telegram'
+    assert componi_riepilogo(raccolti[0])[0].startswith('[Custode] Import da Telegram')
+
+
+def test_anteprima_mostra_il_canale(client, app, amb_attesa):
+    from models import execute
+    from werkzeug.security import generate_password_hash
+    iid = _attesa(app, amb_attesa)
+    with app.app_context():
+        execute("UPDATE import_history SET canale = 'telegram', stato = 'completed' "
+                "WHERE id = ?", (iid,))
+        execute("INSERT INTO utenti (email,password_hash,nome,cognome,ruolo,primo_accesso) "
+                "VALUES ('sup@x.it',?,'S','S','superadmin',0)",
+                (generate_password_hash('Passw0rd!'),))
+    client.post('/login', data={'email': 'sup@x.it', 'password': 'Passw0rd!'})
+    r = client.get(f'/import/{iid}/preview')
+    assert r.status_code == 200 and 'Telegram' in r.get_data(as_text=True)

@@ -169,3 +169,18 @@ def test_senza_assenti_nessuna_sezione():
     r.voci[0].assenti = Assenti()
     for _, corpo in (componi_riepilogo(r), componi_conferma_mittente(r)):
         assert "non presenti nell'inventario" not in corpo
+
+
+def test_oggetto_e_canale_telegram():
+    r = _riepilogo()
+    r.voci[1].esito = 'da_confermare'
+    oggetto, corpo = componi_riepilogo(replace(r, canale='telegram'))
+    assert oggetto == '[Custode] Import da Telegram: 1 importati, 1 da confermare'
+    assert 'Canale: Telegram' in corpo and 'Oggetto:' not in corpo
+
+
+def test_destinazione_scelta_dal_tecnico():
+    r = _riepilogo()
+    r.voci[0].scelta_mittente = True
+    _, corpo = componi_riepilogo(r)
+    assert 'Destinazione: Alfa / Reparto\n  Destinazione scelta dal tecnico' in corpo
